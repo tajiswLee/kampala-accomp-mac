@@ -1,0 +1,59 @@
+# 악보 반주(MR) 앱 — 코드 저장소
+
+맥·아이패드용 SwiftUI 앱. 코드 기반 피아노·베이스 반주를 재생하고, 리더가 누른 위치로 마디/프레이즈 끝에서 자연스럽게 넘어간다.
+
+- 계획안(확정 사항 Q1~Q29, 단계 M1~M5): `/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/계획안.md`
+- 곡 폴더: 같은 Google Drive 폴더의 `songs/`
+- 곡 파일 형식과 변환 방법: `skills/score-to-song/SKILL.md` (형식의 기준 문서). 스킬이 설치되지 않은 도구에서는 이 파일을 직접 읽고 따른다
+- 작업 인수인계: 문서·곡 폴더(Google Drive)의 `handoff.md`·`AGENTS.md`. 이 파일(AGENTS.md)은 코드 쪽 구조·주의점. CLAUDE.md는 `@AGENTS.md`로 이 파일을 가져온다(Claude·Codex 공용)
+- 곡 파일 검사: `python3 -I skills/score-to-song/check_song.py <곡.json>` / `--selftest`
+
+## 원칙
+
+- 단계마다 사용자 확인 후 다음 단계로 진행
+- 앱은 D.S./Coda를 해석하지 않음. 곡 파일의 `order`만 따름
+- 마디 첫 칸은 항상 코드 → 어느 마디로 이동해도 바로 연주 가능
+- 재생은 완전 오프라인
+- 응답과 문서는 한국어
+
+## 진행 상황
+
+- M1 곡 파일 형식 + 변환 스킬: 완료, 사용자 확인됨
+- M2 맥 앱 기본 재생: 완료, 사용자 청취 확인(소리 남)
+- M2.5 소리 다듬기: ① 리버브·보이스 리딩·휴머나이즈·패드 완료 / ② GeneralUser GS v2.0.3 음원 교체 완료
+- M2.6 가이드 멜로디(Q26~Q29): 곡 파일 `melody`·`melodyOn`, 변환 스킬·검사기, 악보1 멜로디 36마디, 재생(M 키, 멜로디만 듣기) 완료, 청취 확인 대기
+- M3 인도 기능: 완료, 사용자 확인 대기. `Conductor`(다음 마디 결정: 이동 예약·Q14-1 규칙·프레이즈 끝·구간 반복·엔딩·인트로) + 세기 3단계 + 카운트인 + 간단한 마디 칸 화면(M4에서 코드 차트로 다듬음)
+- 악보 위 마디 클릭: 곡 파일 `barBoxes`(find_bars.py가 오선·마디선 검출, 줄별 마디 수 `--rows` 필요) + `ScoreView`(창 너비 맞춤, 지금 마디 따라 스크롤, 투명도 조절). barBoxes 없으면 마디 칸 화면
+- 곡 변환(2026-11-28): 충만·오직 예수뿐이네 완료(멜로디·마디 칸), 주이름찬양은 코드·구조만(스캔 화질), 나머지 스캔 4곡(엘리야·찬양의열기·구주예수·주가 일하시네)은 사용자 결정 대기
+- 가이드 멜로디(2026-11-28 사용자 지적 "멜로디가 잘 안 들림"): 플루트(맥 내장 GS 73번)로 바꾸고, 멜로디 켤 때 피아노 세기 -12. 멜로디 켜기는 곡마다가 아니라 앱 전체 설정(AppStorage). 측정: 멜로디 평균이 피아노의 4~5배, 전체 최대 0.81(주 음량 0.8)
+- find_bars.py 보강: 빔에 묻힌 오선 줄 찾기(깨끗한 줄로 간격 먼저 잼), 워터마크 대비 완화 재시도, 흐린 줄 끝 세로줄 보정
+- 다음: M4 수정 화면(Q15 코드 차트는 악보 위 클릭으로 대체됨 — 사용자와 범위 재확인)
+
+## 구조 (M2)
+
+- SwiftPM 패키지. `AccompCore`(곡 모델·코드 해석·반주 패턴·재생기) + `AccompMac`(맥 SwiftUI 실행 파일) + 테스트
+- 빌드: `swift build` / 실행: `.build/debug/AccompMac "<곡.json>" [--play]` (경로를 주면 바로 열림, `--play`면 바로 재생)
+- 맥용 앱(이름 kampala-반주앱, 11/28 변경): `scripts/make_app.sh` → `dist/kampala-반주앱.app`. `assets/AppIcon.png`가 있으면 icns로 바꿔 아이콘으로 넣음. 아이콘은 A안 "악보+재생"(남색→보라, 사용자 선택 11/28). 그림을 만든 스크립트는 Drive `.work/handoff/tools/icon/make_icons.swift`(릴리스 빌드 + 음원 묶음 Accomp_AccompCore.bundle을 Contents/Resources에, 임시 서명). 이 맥에는 /Applications에 복사해 설치함(2026-11-28). 코드를 고친 뒤 앱에 반영하려면 스크립트를 다시 돌리고 다시 복사. 추가 음원은 앱에 넣지 않음(SoundBanks 폴더에서 읽음)
+- 출력 크기 확인: 믹서 출력에 탭을 걸어 0.5초 단위 최대값으로 잰다. 탭 블록은 MainActor 밖(별도 파일의 전역 함수)에서 만들어야 함. MainActor 안에서 만든 클로저는 오디오 스레드에서 호출되면 Swift 6 격리 검사로 중단됨
+- 멜로디: 마디 안 붙임줄은 곡 모델에서 합치고, 마디를 넘는 붙임줄은 `Arranger.heldMelody`로 다시 누르지 않고 이어 울림. 이동해서 다른 음이 오면 마디 시작에서 뗌
+- 음 예약: 마디를 꺼내 음을 `pending`에 쌓고, 150ms 안에 울릴 음만 음원 모듈에 보냄 → 정지하면 남은 음은 버리기만 하면 됨
+- 테스트: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test` (swift-testing은 Xcode 도구에만 있음)
+- 재생기(`Player`): 마디를 하나씩 꺼내 150ms 앞서 샘플 단위로 예약. M3 이동 기능은 "다음에 꺼낼 마디"(`queue`)를 바꾸는 방식
+- 음원 모듈은 출력과 같은 샘플레이트로 연결해야 함(아니면 44.1kHz로 돌아 박이 밀림, 오프라인 렌더로 확인)
+- 음원: `Sources/AccompCore/Resources/GeneralUser-GS.sf2` (32MB, 작가 공식 GitHub mrbumpy409/GeneralUser-GS, 라이선스 파일 동봉). 베이스·패드에 사용
+- **알려진 문제**: GeneralUser의 그랜드 피아노(0·1번)를 AVAudioUnitSampler로 쓰면 같은 프로세스의 다른 샘플러(베이스·패드)가 몇 초씩 무음이 됨. 기록한 음을 독립 샘플러에 재생해 재현·확인. 동시 발음 수(64, 설정 안 바뀜)·디스크 스트리밍 끄기·엔진 분리·같은 파일 공유 여부로는 안 고쳐짐. 피아노(0번)만 맥 내장 GS 음원으로 바꾸면 사라짐 → 맥은 피아노·멜로디에 내장 음원 사용. **M5(아이패드)에서 다른 피아노 음원 필요**
+- 악기 크기(overallGain)는 악기별 출력 최대값을 재서 맞춘 값. 음원을 바꾸면 다시 잴 것(피아노는 맥 내장 음원보다 약 18dB 큼)
+
+- 음원 선택(2026-11-28): 화면 "피아노·기타 음원" 11종(맥 내장·업라이트 KW·업라이트 밝은·MuseScore·YDP·TOH 그랜드·TOH 나일론·TOH 스틸·스패니시 클래식 기타·FSBS 일렉 클린·FSBS 일렉 재즈), "패드 음원" 11종(GeneralUser 웜 패드·MuseScore 웜 패드·MuseScore 느린 스트링·FreePats 뉴에이지·콰이어·스윕·보우드·신스 스트링·TOH 웜 스트링·TOH 느린 스트링·TOH 스윕). **기본값 YDP 그랜드 + 느린 스트링(MuseScore)**(사용자 선택, AppStorage 키 pianoSound3·padSound2). 파일은 ~/Library/Application Support/AccompMac/SoundBanks/(라이선스 함께, git 밖, 약 903MB). 파일이 없으면 메뉴에서 빠지고 맥 내장 피아노·GeneralUser 웜 패드로 대신함. 목록·보정값은 Player.pianos/pads(목록은 코드에 고정, 폴더를 읽지 않음)
+- 음원 검증: 음역 전체(반음마다 세기 40/80/120) 무음 검사 + 실제 재생기 측정 통과. **큰 sf2는 AUSampler가 일부 음역을 못 읽음**: Salamander(1.2GB, 183개 중 62개 무음)·FSBS 원본(446MB, 135개 중 130개 무음) → 제외(사용자가 Salamander 파일 삭제). TOH(440MB)는 정상. 새 음원은 음역 검사 후 추가
+- 라이선스: TOH는 저작권 보유·개인 비상업 사용만·재배포 금지(앱에 포함 금지). YDP는 CC-BY 3.0(배포 시 표기), 나머지 FreePats CC0, MuseScore MIT
+- 악기 메뉴 5개(2026-11-28, 찬양팀 순서): 가이드 멜로디(Player.leads 7종) · 건반(pianos) · 베이스(basses 7종+없음) · 패드(pads+없음) · 드럼(drumKits 8종+없음). "없음"은 SoundChoice.off → 연주할 때 그 파트 음을 뺌. 기본값 플루트(맥 내장)·YDP·GeneralUser 핑거 베이스·느린 스트링·GeneralUser 스탠다드 드럼. AppStorage 키 leadSound·pianoSound3·bassSound·padSound2·drumSound
+- 드럼(`Arranger.drums`): 소프트는 쉼, 보통 하이햇 8분·킥 1·3·사이드 스틱 2·4, 풀 라이드·킥 1·3·3.5·스네어. 구간이 바뀌어 들어오면(이동 포함) 첫 박 크래시, 구간 끝·이동 직전·엔딩 직전 마디는 마지막 박 16분 필인(`Conductor.willJumpAfterCurrent`). 엔딩 화음에 킥+크래시. 3·2·6박 마디 패턴 따로
+- 음량 보정: 멜로디·베이스·드럼 gain은 「주님의 선하심」 보통 반주 재생 측정(0.5초 최대값 평균)으로 플루트 0.23·핑거 베이스 0.23·드럼 0.18에 맞춤. 출력 앞에 맥 기본 피크 리미터(풀 + TOH 브러시 드럼 + TOH 콘트라베이스가 1.06 → 리미터 후 0.80)
+
+- 설정 버튼(2026-11-28): "설정 초기화"(AppSettings.factory: 가이드 멜로디 피아노 YDP, 반주법 풀, 가이드 멜로디·카운트인 켬, 나머지 기본 음원) · "현재 설정 저장"/"저장한 설정 불러오기"(한 벌, UserDefaults 키 savedSettings). 대상: 악기 5개·반주법·가이드 멜로디·멜로디 크기·카운트인·이동 시점·악보 배경. 곡 파일에 저장되는 템포·조옮김·인트로는 뺌. 앱을 켜면 반주법·가이드 멜로디·카운트인은 초기값, 악기 음원은 마지막 값
+- 악기 라이브러리 폴더(11/28): 화면 "폴더 선택…"으로 바꿈(UserDefaults 키 soundBankFolder, 비면 기본 ~/Library/Application Support/AccompMac/SoundBanks). `Player.soundBankFolder`(전역) + `reloadSounds()`. 메뉴는 파일이 없는 음원도 "(음원 없음)"으로 보여 주고, 고른 음원 파일이 없으면 "~의 악기음원이 없습니다. 기본 음원을 사용합니다." 알림 후 기본 음원(맥 내장·GeneralUser)으로 연주. 켤 때·폴더 바꿀 때·설정 불러올 때·메뉴 고를 때 검사
+
+## 나중에 할 일 (사용자 요청으로 미룸)
+
+- 변환 스킬: 시작 지점(cues)의 `beat`를 생략하지 말고 **항상 명시**하도록 규칙 변경(SKILL.md "시작 지점(cues) 추가" 절, 검사기에서 beat 필수 검사) — 2026-11-28 요청, "나중에"
