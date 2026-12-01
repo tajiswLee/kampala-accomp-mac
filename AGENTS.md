@@ -53,6 +53,8 @@
 
 - 설정 버튼(2026-11-28): "설정 초기화"(AppSettings.factory: 가이드 멜로디 피아노 YDP, 반주법 풀, 가이드 멜로디·카운트인 켬, 나머지 기본 음원) · "현재 설정 저장"/"저장한 설정 불러오기"(한 벌, UserDefaults 키 savedSettings). 대상: 악기 5개·반주법·가이드 멜로디·멜로디 크기·카운트인·이동 시점·악보 배경. 곡 파일에 저장되는 템포·조옮김·인트로는 뺌. 앱을 켜면 반주법·가이드 멜로디·카운트인은 초기값, 악기 음원은 마지막 값
 - 악기 라이브러리 폴더(11/28): 화면 "폴더 선택…"으로 바꿈(UserDefaults 키 soundBankFolder, 비면 기본 ~/Library/Application Support/AccompMac/SoundBanks). `Player.soundBankFolder`(전역) + `reloadSounds()`. 메뉴는 파일이 없는 음원도 "(음원 없음)"으로 보여 주고, 고른 음원 파일이 없으면 "~의 악기음원이 없습니다. 기본 음원을 사용합니다." 알림 후 기본 음원(맥 내장·GeneralUser)으로 연주. 켤 때·폴더 바꿀 때·설정 불러올 때·메뉴 고를 때 검사
+- 곡 파일 마디 묶음 형식(2026-12-01, 사용자가 곡 20개를 이 형식으로 바꿈): `"measures": [{"n", "bar", "melody", "box"}]`. `Song.decode`가 읽을 때 bars·melody·barBoxes로 풀어서 나머지 코드는 그대로. n이 1부터 차례대로가 아니면 `Song.FileError`로 열지 않음. 예전 목록 셋 형식도 읽음. check_song.py(flatten), tools/write_song.py(항상 measures로 씀), find_bars.py --write(measures면 box 채움)도 대응. 화면의 칸 번호(ScoreView 왼쪽 위) = n
+- 테스트 songFolderLoads: Drive 곡 폴더의 모든 곡이 열리고 기본 규칙(마디 첫 칸 코드, 칸·멜로디 수, 순서 범위)을 지키는지 봄. 곡별 내용 값은 보지 않음(사용자가 곡을 바꾸므로)
 
 ## 나중에 할 일 (사용자 요청으로 미룸)
 

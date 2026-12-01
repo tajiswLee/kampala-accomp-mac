@@ -1,4 +1,4 @@
-"""곡 파일(format 1) 검사기. 사용: python3 -I check_song.py <곡.json> | --selftest"""
+"""곡 파일(format 1, 마디 묶음 measures 또는 목록 셋) 검사기. 사용: python3 -I check_song.py <곡.json> | --selftest"""
 import json, os, re, sys
 from fractions import Fraction
 
@@ -25,12 +25,16 @@ def check_file(path, song):
             errs.append(f"이슈 {i.get('keyword')}에 detail(내용)이 없음")
     if len(set(keys)) != len(keys):
         errs.append("issues에 같은 키워드가 두 번 있음")
+    # 파일명 규칙(12/1 사용자 결정): <제목>(<키워드1>_<키워드2>…), 예: 임재(박추정).json. 이슈가 없으면 괄호 없이 <제목>
     expected = [k for k in ISSUES if k in keys]
-    words = stem.split("_")[2:] if stem.startswith("!!_") else []
-    if expected and not stem.startswith("!!_"):
-        errs.append(f"issues가 있는데 파일명이 !!_로 시작하지 않음 → !!_<제목>_{'_'.join(expected)}")
-    if stem.startswith("!!_") and words != expected:
-        errs.append(f"파일명 키워드 {words} ≠ issues 키워드(표 순서) {expected}")
+    m = re.fullmatch(r"(.+?)\(([^()]*)\)", stem)
+    words = m.group(2).split("_") if m else []
+    if stem.startswith("!!_"):
+        errs.append(f"예전 파일명 규칙(!!_) → <제목>({'_'.join(expected) or '키워드'}) 모양으로 바꿀 것")
+    elif expected and not m:
+        errs.append(f"issues가 있는데 파일명에 괄호 키워드가 없음 → <제목>({'_'.join(expected)})")
+    elif m and words != expected:
+        errs.append(f"파일명 괄호 키워드 {words} ≠ issues 키워드(표 순서) {expected}")
     if "멜로디없음" in keys and song.get("melody"):
         errs.append("멜로디없음인데 melody가 있음")
     if "칸없음" in keys and song.get("barBoxes"):
@@ -54,8 +58,26 @@ def note_beats(token):
     return beats
 
 
+def flatten(song):
+    """마디 묶음(measures: [{n, bar, melody, box}])을 목록 셋(bars·melody·barBoxes)으로 풀어 같은 검사를 하게 함.
+    앱(Song.decode)과 같은 규칙: 멜로디가 모두 비면 멜로디 없음, 칸이 하나라도 없으면 barBoxes 없음. 반환: (곡, 오류)"""
+    ms = song.get("measures")
+    if ms is None:
+        return song, []
+    errs = [f"measures {i}번째 마디 번호(n)가 {m.get('n')} (1부터 차례대로여야 함)" for i, m in enumerate(ms, 1) if m.get("n") != i]
+    errs += [f"measures와 {k}가 함께 있음(앱은 measures만 읽음)" for k in ("bars", "melody", "barBoxes") if k in song]
+    out = {k: v for k, v in song.items() if k not in ("measures", "bars", "melody", "barBoxes")}
+    out["bars"] = [m.get("bar", "") for m in ms]
+    melody = [m.get("melody") or "" for m in ms]
+    if any(melody):
+        out["melody"] = melody
+    if all(m.get("box") for m in ms):
+        out["barBoxes"] = [m["box"] for m in ms]
+    return out, errs
+
+
 def check(song):
-    errs = []
+    song, errs = flatten(song)
     for k in ("format", "title", "key", "tempo", "transpose", "sections", "bars", "order"):
         if k not in song:
             errs.append(f"필드 없음: {k}")
@@ -131,22 +153,36 @@ def selftest():
     assert len(check(bad)) == 3, check(bad)
     import tempfile
     with tempfile.TemporaryDirectory() as d:
-        open(os.path.join(d, "!!_곡_멜로디추정_순서추정.jpg"), "w").close()
+        def f(name): open(os.path.join(d, name), "w").close(); return os.path.join(d, name)
+        f("곡(멜로디추정_순서추정).jpg")
         iss = [{"keyword": "순서추정", "detail": "D.S. 해석"}, {"keyword": "멜로디추정", "detail": "스캔"}]
-        ok = dict(good, source="!!_곡_멜로디추정_순서추정.jpg", issues=iss)
-        assert check_file(os.path.join(d, "!!_곡_멜로디추정_순서추정.json"), ok) == [], check_file(os.path.join(d, "!!_곡_멜로디추정_순서추정.json"), ok)
-        # 파일명 키워드 순서가 표와 다름
-        open(os.path.join(d, "!!_곡_순서추정_멜로디추정.jpg"), "w").close()
-        assert len(check_file(os.path.join(d, "!!_곡_순서추정_멜로디추정.json"), dict(ok, source="!!_곡_순서추정_멜로디추정.jpg"))) == 1
-        # issues가 있는데 !!_ 없음 + 악보 이름 불일치
+        ok = dict(good, source="곡(멜로디추정_순서추정).jpg", issues=iss)
+        assert check_file(os.path.join(d, "곡(멜로디추정_순서추정).json"), ok) == [], check_file(os.path.join(d, "곡(멜로디추정_순서추정).json"), ok)
+        # 괄호 안 키워드 순서가 표와 다름
+        f("곡(순서추정_멜로디추정).jpg")
+        assert len(check_file(os.path.join(d, "곡(순서추정_멜로디추정).json"), dict(ok, source="곡(순서추정_멜로디추정).jpg"))) == 1
+        # issues가 있는데 괄호 없음 + 악보 이름 불일치
         assert len(check_file(os.path.join(d, "곡.json"), ok)) == 2
+        # 예전 !!_ 규칙
+        f("!!_곡_멜로디추정_순서추정.jpg")
+        assert len(check_file(os.path.join(d, "!!_곡_멜로디추정_순서추정.json"), dict(ok, source="!!_곡_멜로디추정_순서추정.jpg"))) == 1
+        # 이슈 없는 곡은 괄호 없이
+        f("곡.png")
+        assert check_file(os.path.join(d, "곡.json"), dict(good, source="곡.png")) == []
         # 멜로디없음인데 melody 있음
-        bad = dict(ok, issues=[{"keyword": "멜로디없음", "detail": "x"}], source="!!_곡_멜로디없음.jpg")
-        open(os.path.join(d, "!!_곡_멜로디없음.jpg"), "w").close()
-        assert len(check_file(os.path.join(d, "!!_곡_멜로디없음.json"), bad)) == 1
+        f("곡(멜로디없음).jpg")
+        bad = dict(ok, issues=[{"keyword": "멜로디없음", "detail": "x"}], source="곡(멜로디없음).jpg")
+        assert len(check_file(os.path.join(d, "곡(멜로디없음).json"), bad)) == 1
     assert check(dict(good, cues=[{"bar": 2, "beat": 2}])) == []
     assert len(check(dict(good, cues=[{"bar": 2, "beat": 3}]))) == 1   # 2마디는 2박
     assert len(check(dict(good, cues=[{"bar": 9}]))) == 1              # 없는 마디
+    # 마디 묶음 형식
+    grouped = {k: v for k, v in good.items() if k not in ("bars", "melody")}
+    grouped["measures"] = [{"n": i + 1, "bar": b, "melody": m, "box": [0.5 * i, 0, 0.5 * i + 0.5, 0.2]}
+                           for i, (b, m) in enumerate(zip(good["bars"], good["melody"]))]
+    assert check(grouped) == [], check(grouped)
+    assert len(check(dict(grouped, measures=[dict(grouped["measures"][0]), dict(grouped["measures"][1], n=3)]))) == 1  # 번호
+    assert len(check(dict(grouped, measures=[dict(grouped["measures"][0], melody="A3:4"), grouped["measures"][1]]))) == 1  # 길이
     print("selftest ok")
 
 
@@ -156,8 +192,8 @@ if __name__ == "__main__":
         sys.exit()
     with open(sys.argv[1], encoding="utf-8") as f:
         song = json.load(f)
-    errs = check(song) + check_file(sys.argv[1], song)
+    errs = check(song) + check_file(sys.argv[1], flatten(song)[0])
     for e in errs:
         print("오류:", e)
-    print(f"{song.get('title')}: {len(song.get('bars', []))}마디, 오류 {len(errs)}개")
+    print(f"{song.get('title')}: {len(flatten(song)[0].get('bars', []))}마디, 오류 {len(errs)}개")
     sys.exit(1 if errs else 0)

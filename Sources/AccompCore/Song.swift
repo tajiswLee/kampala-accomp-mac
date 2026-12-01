@@ -1,6 +1,6 @@
 import Foundation
 
-/// 곡 파일(format 1). 형식 기준: skills/score-to-song/SKILL.md
+/// 곡 파일(format 1, 마디 묶음 measures 또는 목록 셋). 형식 기준: skills/score-to-song/SKILL.md
 public struct Song: Codable, Sendable {
     public struct Section: Codable, Sendable {
         public var name: String
@@ -49,8 +49,36 @@ public struct Song: Codable, Sendable {
         return min(Int((afterRest ?? 0).rounded(.down)), beats - 1)
     }
 
-    public static func load(from url: URL) throws -> Song {
-        try JSONDecoder().decode(Song.self, from: Data(contentsOf: url))
+    public static func load(from url: URL) throws -> Song { try decode(Data(contentsOf: url)) }
+
+    /// 곡 파일 읽기. 두 형식을 받는다.
+    /// - 마디 묶음: "measures": [{ "n": 1, "bar": "A . . .", "melody": "…", "box": [x0, y0, x1, y1] }, …]
+    ///   n은 화면의 칸 번호와 같고 1부터 빠짐없이 차례대로여야 함(사람이 고칠 때 확인용). 읽을 때 아래 세 목록으로 풂
+    /// - 목록 셋: "bars", "melody", "barBoxes" (마디 순서대로)
+    public static func decode(_ data: Data) throws -> Song {
+        guard var obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let measures = obj["measures"] as? [[String: Any]] else {
+            return try JSONDecoder().decode(Song.self, from: data)
+        }
+        for (i, m) in measures.enumerated() where (m["n"] as? Int) != i + 1 {
+            throw FileError.measureNumber(position: i + 1, found: m["n"].map { "\($0)" } ?? "없음")
+        }
+        obj["bars"] = measures.map { $0["bar"] as? String ?? "" }
+        let melody = measures.map { $0["melody"] as? String ?? "" }
+        if melody.contains(where: { !$0.isEmpty }) { obj["melody"] = melody }      // 전부 비면 멜로디 없는 곡
+        let boxes = measures.compactMap { $0["box"] as? [Double] }
+        if boxes.count == measures.count { obj["barBoxes"] = boxes }                  // 하나라도 없으면 칸 화면 대신 마디 칸 목록
+        obj["measures"] = nil
+        return try JSONDecoder().decode(Song.self, from: JSONSerialization.data(withJSONObject: obj))
+    }
+
+    public enum FileError: LocalizedError {
+        case measureNumber(position: Int, found: String)
+        public var errorDescription: String? {
+            switch self {
+            case .measureNumber(let p, let found): "곡 파일 measures의 \(p)번째 마디 번호(n)가 \(p)가 아니라 \(found)입니다. n은 1부터 빠짐없이 차례대로 적어야 합니다."
+            }
+        }
     }
 
     /// 사용자가 바꾼 템포·조옮김·멜로디 켜기만 파일에 다시 쓴다.

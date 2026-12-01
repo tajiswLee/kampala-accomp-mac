@@ -410,7 +410,7 @@ struct ScoreView: View {
     }
 
     /// 마디 칸: 파란 테두리(2), 누른 곳(이동 예약) 붉은 테두리(6), 지금 마디는 옅게 칠함.
-    /// 시작 지점(cues) 마디는 왼쪽 위에 초록 ▶ 표시, 0.7초 이상 누르면 녹색으로 칠해지고 그 지점부터 시작.
+    /// 왼쪽 위에 칸 번호(파란 바탕). 시작 지점(cues) 마디는 그 옆에 초록 ▶ 표시, 0.7초 이상 누르면 녹색으로 칠해지고 그 지점부터 시작.
     private func cell(bar: Int, rect: CGRect) -> some View {
         let current = player.currentBar == bar
         let target = player.conductor?.pending.map { player.conductor!.order[$0.index] == bar } ?? false
@@ -422,10 +422,16 @@ struct ScoreView: View {
             .fill(fill)
             .overlay(Rectangle().strokeBorder(target ? Color.red : Color.blue.opacity(0.7), lineWidth: target ? 6 : 2))
             .overlay(alignment: .topLeading) {
-                if let cueName {
-                    Text("▶ \(cueName)").font(.caption2.bold()).foregroundStyle(.white)
-                        .padding(.horizontal, 4).background(.green, in: .rect(cornerRadius: 3)).padding(3)
+                // 칸 번호(앱이 인식한 순서 = 곡 파일 마디 번호, 악보에 인쇄된 마디 번호와 다를 수 있음) + 시작 지점 이름
+                HStack(spacing: 3) {
+                    Text("\(bar)").font(.caption2.bold()).monospacedDigit().foregroundStyle(.white)
+                        .padding(.horizontal, 4).background(Color.blue.opacity(0.75), in: .rect(cornerRadius: 3))
+                    if let cueName {
+                        Text("▶ \(cueName)").font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 4).background(.green, in: .rect(cornerRadius: 3))
+                    }
                 }
+                .padding(3)
             }
             .contentShape(Rectangle())
             .gesture(cueName != nil ? AnyGesture(hold.exclusively(before: tap).map { _ in () }) : AnyGesture(tap.map { _ in () }))

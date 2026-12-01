@@ -6,7 +6,7 @@
   후보 x는 이 스크립트를 --rows 없이 고치지 말고, 악보 확대 그림의 코드 위치와 맞춰 고른다
 - --rows: 줄(오선)마다 마디 수(악보를 읽으며 센 값). 후보 중 마디선다운 것을 그 수만큼 고른다. 없으면 기준값으로 추정(덜 정확)
 - 찾은 마디 수가 곡 파일의 마디 수와 다르면 줄마다 찾은 수를 보여 주고 멈춘다(쓰지 않음).
-- --write: 곡 파일에 "barBoxes"(이미지 크기 대비 0~1 비율 [x0, y0, x1, y1])를 넣는다.
+- --write: 곡 파일에 마디 칸(이미지 크기 대비 0~1 비율 [x0, y0, x1, y1])을 넣는다. 마디 묶음(measures) 형식이면 각 마디의 "box", 목록 형식이면 "barBoxes"
 - --preview: 찾은 마디 칸을 악보 위에 그려 저장(눈으로 확인용).
 """
 import json, re, sys
@@ -88,7 +88,7 @@ def main():
     px = im.load()
     dark = [px[x, y] < 210 for y in range(h) for x in range(w)]  # 오선이 옅은 회색(190~210)인 악보가 있음  # 오선이 옅은 회색(190~210)인 악보가 있음
     song = json.load(open(song_path, encoding="utf-8"))
-    n = len(song["bars"])
+    n = len(song["measures"]) if "measures" in song else len(song["bars"])
 
     rows = [int(v) for v in args[args.index("--rows") + 1].split(",")] if "--rows" in args else None
     # --cuts: 자동 선택이 틀리는 악보(기울어진 스캔 등)용. 줄마다 마디선 x(원본 픽셀)를 ;로 줄 구분해 직접 준다
@@ -129,7 +129,16 @@ def main():
         rgb.save(out)
     if sum(counts) != n:
         sys.exit("마디 수가 맞지 않아 쓰지 않음. 줄별 마디 수를 악보와 비교해 확인할 것")
-    if "--write" in args:
+    if "--write" in args and "measures" in song:
+        # 마디 묶음 형식: 각 마디의 box만 바꾸고 tools/write_song.py 모양으로 다시 씀
+        import subprocess
+        for m, b in zip(song["measures"], boxes):
+            m["box"] = b
+        here = __file__.rsplit("/", 1)[0]
+        subprocess.run([sys.executable, "-I", f"{here}/tools/write_song.py", song_path],
+                       input=json.dumps(song, ensure_ascii=False), text=True, check=True)
+        print("measures의 box 씀")
+    elif "--write" in args:
         text = open(song_path, encoding="utf-8").read()
         block = '  "barBoxes": [\n' + ",\n".join(f"    {b}" for b in boxes) + "\n  ],\n"
         text = re.sub(r'  "barBoxes": \[.*?\n  \],\n', "", text, flags=re.S)  # 있으면 바꿈

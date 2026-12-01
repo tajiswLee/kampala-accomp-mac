@@ -53,15 +53,19 @@ import Testing
     }
 }
 
-@Test func sampleSongLoads() throws {
-    let url = URL(fileURLWithPath: "/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/songs/주님의 선하심.json")
-    guard FileManager.default.fileExists(atPath: url.path) else { return }
-    let song = try Song.load(from: url)
-    #expect(song.bars.count == 36)
-    #expect(song.playOrder.count == 28 + 8 + 8)
-    #expect(song.bar(3).beats == 2)
-    #expect(song.sectionName(ofBar: 12) == "후렴")
-    #expect((1...36).allSatisfy { !song.bar($0).segments.isEmpty && song.bar($0).segments[0].startBeat == 0 })
+/// 곡 폴더(Google Drive)의 곡 파일이 모두 열리고 기본 규칙을 지키는지. 곡 내용은 사용자가 바꾸므로 곡별 값은 보지 않음
+@Test func songFolderLoads() throws {
+    let dir = URL(fileURLWithPath: "/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/songs")
+    guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+    for url in files where url.pathExtension == "json" {
+        let name = url.lastPathComponent
+        let song = try Song.load(from: url)
+        #expect(!song.bars.isEmpty, "\(name)")
+        #expect((1...song.bars.count).allSatisfy { !song.bar($0).segments.isEmpty && song.bar($0).segments[0].startBeat == 0 }, "\(name): 마디 첫 칸은 코드")
+        #expect(song.barBoxes.map { $0.count == song.bars.count } ?? true, "\(name): 칸 수")
+        #expect(song.melody.map { $0.count == song.bars.count } ?? true, "\(name): 멜로디 마디 수")
+        #expect(song.playOrder.allSatisfy { (1...song.bars.count).contains($0) }, "\(name): 연주 순서")
+    }
 }
 
 @Test func saveSettingsKeepsLayout() throws {
@@ -100,17 +104,6 @@ import Testing
     _ = b.melody(bar1, transpose: 0)
     let jumped = b.melody([MelodyNote(pitch: 69, start: 0, length: 1)], transpose: 0)
     #expect(jumped.map(\.attack) == [false, true] && jumped[0].note == 73 && jumped[0].length == 0)
-}
-
-@Test func sampleSongMelodyFillsBars() throws {
-    let url = URL(fileURLWithPath: "/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/songs/주님의 선하심.json")
-    guard FileManager.default.fileExists(atPath: url.path) else { return }
-    let song = try Song.load(from: url)
-    #expect(song.melody?.count == 36)
-    for n in 1...36 {
-        let notes = song.melodyNotes(n)
-        #expect(notes.allSatisfy { $0.end <= Double(song.bar(n).beats) + 1e-9 && (57...74).contains($0.pitch) }, "\(n)마디")
-    }
 }
 
 // 주님의 선하심 구조: 1절 1-10, 후렴 11-18, 2절 19-28, 브리지 29-36, 순서 1-28 → 11-18 → 29-36
@@ -259,4 +252,18 @@ private func play(_ c: inout Conductor, _ n: Int) -> [Int] {
     let ydp = Player.pianos.first { $0.name == "YDP 그랜드" }!
     #expect(!ydp.available)
     #expect(Player.pianos[0].available && Player.basses[0].available && Player.drumKits[0].available) // 기본 음원은 폴더와 무관
+}
+
+@Test func measuresFormat() throws {
+    // 마디 묶음(measures)은 읽을 때 bars·melody·barBoxes로 풀린다. 목록 셋 형식과 같은 곡이 됨
+    let head = #""format": 1, "title": "t", "key": "A", "tempo": 72, "transpose": 0, "sections": [{"name": "절", "start": 1}], "order": [[1, 2]]"#
+    func song(_ rest: String) throws -> Song { try Song.decode(Data(("{" + head + ", " + rest + "}").utf8)) }
+    let grouped = try song(#""measures": [{"n": 1, "bar": "A . . .", "melody": "A4:1", "box": [0.1, 0.1, 0.5, 0.2]}, {"n": 2, "bar": "D . E .", "melody": "B4:2 C#5:2", "box": [0.5, 0.1, 0.9, 0.2]}]"#)
+    let lists = try song(#""bars": ["A . . .", "D . E ."], "melody": ["A4:1", "B4:2 C#5:2"], "barBoxes": [[0.1, 0.1, 0.5, 0.2], [0.5, 0.1, 0.9, 0.2]]"#)
+    #expect(grouped.bars == lists.bars && grouped.melody == lists.melody && grouped.barBoxes == lists.barBoxes)
+    // 멜로디가 모두 비면 멜로디 없는 곡, 칸이 하나라도 없으면 barBoxes 없음
+    let bare = try song(#""measures": [{"n": 1, "bar": "A . . ."}, {"n": 2, "bar": "D .", "melody": "", "box": [0, 0, 1, 1]}]"#)
+    #expect(bare.melody == nil && bare.barBoxes == nil && bare.bars == ["A . . .", "D ."])
+    // 번호가 어긋나면 읽지 않음(사람이 고치다 빠뜨린 마디를 알리려고)
+    #expect(throws: Song.FileError.self) { try song(#""measures": [{"n": 1, "bar": "A . . ."}, {"n": 3, "bar": "D ."}]"#) }
 }
