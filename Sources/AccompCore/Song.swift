@@ -1,6 +1,6 @@
 import Foundation
 
-/// 곡 파일(format 1, 마디 묶음 measures 또는 목록 셋). 형식 기준: skills/score-to-song/SKILL.md
+/// 곡 파일(format 1, 마디 묶음 measures 또는 목록 셋). 형식 기준: Drive 프로젝트 폴더 score-to-song/SKILL.md
 public struct Song: Codable, Sendable {
     public struct Section: Codable, Sendable {
         public var name: String
