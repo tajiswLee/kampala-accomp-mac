@@ -54,6 +54,8 @@ public final class Player {
     private var pending: [(sample: Double, unit: AVAudioUnitSampler, bytes: [UInt8])] = [] // 아직 안 보낸 음, 시각 순
     private var barStarts: [(sample: Double, bar: Int)] = [] // 화면 표시용 (-1 카운트인, 0 엔딩)
     private var endSample: Double?
+    private var lastTrailingRest: Double = 0 // 직전 마디 끝 멜로디 쉼표(샘플). 시작 지점으로 넘어갈 때 잘라 냄
+    private var sentUntil: Double = 0        // 음원 모듈에 이미 보낸 시각(그 앞은 못 바꿈)
 
     nonisolated static let soundBank = Bundle.module.url(forResource: "GeneralUser-GS", withExtension: "sf2", subdirectory: "Resources")
     private static let lookahead = 0.15   // 초
@@ -248,6 +250,7 @@ public final class Player {
 
     /// 마디를 0.7초 이상 길게 누름: 곡 파일 cues에 있는 마디만 반응.
     /// 정지 중이면 남은 박만 카운트인하고 시작 지점(예: 후렴 "주가")부터, 재생 중이면 현재 마디를 마친 뒤 그 지점부터.
+    /// 시작 지점 마디의 그 박에서 멜로디가 쉬면 쉼표를 건너뛰어 첫 음부터, 재생 중이면 지금 마디 끝 쉼표도 잘라 바로 이어 감
     @discardableResult
     public func hold(bar: Int) -> Bool {
         guard let song, let cue = song.cue(atBar: bar) else { return false }
@@ -268,7 +271,7 @@ public final class Player {
     /// 엔딩: 현재 마디를 마치고 으뜸화음으로 끝냄 (Q10)
     public func endSong() { conductor?.requestEnding() }
 
-    private func start(from bar: Int?, fromBeat: Int = 0) {
+    private func start(from bar: Int?, fromBeat: Int? = nil) {
         guard let song, !isPlaying else { return }
         if !engine.isRunning { do { try engine.start() } catch { return } }
         var c = Conductor(song: song, intro: bar == nil && introOn)
@@ -282,7 +285,9 @@ public final class Player {
         finished = false
         isEnding = false
         nextBarSample = now + Self.startDelay * sampleRate
-        if countIn { scheduleCountIn(beats: fromBeat > 0 ? fromBeat : 4) } // 시작 지점은 남은 박만 셈(3박 + "주가")
+        lastTrailingRest = 0
+        sentUntil = 0
+        if countIn { scheduleCountIn(beats: (fromBeat ?? 0) > 0 ? fromBeat! : 4) } // 시작 지점은 남은 박만 셈(3박 + "주가")
         isPlaying = true
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in
@@ -326,15 +331,21 @@ public final class Player {
         let t = now
         let horizon = t + Self.lookahead * sampleRate
 
-        // 시작 시각이 가까워진 마디를 꺼내 음을 만든다
-        while nextBarSample < horizon, !finished {
+        // 시작 시각이 가까워진 마디를 꺼내 음을 만든다.
+        // 다음이 시작 지점이면 지금 마디 끝 쉼표만큼 일찍 시작(이미 보낸 음 앞으로는 못 당김)
+        while !finished {
+            let cut = conductor?.willJumpToCueAfterCurrent == true ? lastTrailingRest : 0
+            let boundary = max(nextBarSample - cut, min(sentUntil, nextBarSample))
+            guard boundary < horizon else { break }
             guard let step = conductor?.next() else {
                 finished = true
                 endSample = nextBarSample + sampleRate // 마지막 음 1초 울린 뒤 정지
                 break
             }
             let samplesPerBeat = 60 / tempo * sampleRate
-            let beats: Int, events: [NoteEvent], label: Int
+            if case .partial = step, boundary < nextBarSample { cutTail(at: boundary) }
+            let beats: Double, events: [NoteEvent], label: Int
+            lastTrailingRest = 0
             switch step {
             case .bar(let number):
                 let bar = song.bar(number)
@@ -342,15 +353,17 @@ public final class Player {
                 let melody = arranger.melody(song.melodyNotes(number), transpose: transpose) // 꺼져 있어도 붙임줄 상태는 따라감
                 events = (melodyOnly ? [] : accompaniment)
                     + melody.filter { melodyOn || melodyOnly || !$0.attack } // 떼기만 하는 음은 항상 보냄
-                beats = bar.beats
+                beats = Double(bar.beats)
                 label = number
+                lastTrailingRest = song.trailingRest(bar: number) * samplesPerBeat
             case .partial(let number, let from):
-                // 마디 전체를 만든 뒤 from 박 이전은 버리고, 걸쳐 울리던 음은 from부터 다시 울림
+                // 마디 전체를 만든 뒤 from 박 이전은 버리고, 걸쳐 울리던 음은 from부터 다시 울림.
+                // from 박에서 멜로디가 쉬면 그 쉼표도 건너뛰어 첫 음부터(예: "r:8 D4:8 …" → 반 박 뒤 D4부터)
                 let bar = song.bar(number)
                 let accompaniment = arranger.notes(for: bar, transpose: transpose, dynamics: dynamics) + drumNotes(number, bar)
                 let melody = arranger.melody(song.melodyNotes(number), transpose: transpose)
                 let all = (melodyOnly ? [] : accompaniment) + melody.filter { _ in melodyOn || melodyOnly }
-                let f = Double(from)
+                let f = Double(from) + song.leadingRest(bar: number, from: Double(from))
                 events = all.compactMap { n in
                     guard n.start + n.length > f + 1e-6 else { return nil }
                     var m = n
@@ -358,8 +371,9 @@ public final class Player {
                     m.start -= f
                     return m
                 }
-                beats = bar.beats - from
+                beats = Double(bar.beats) - f
                 label = number
+                lastTrailingRest = song.trailingRest(bar: number) * samplesPerBeat
             case .ending:
                 events = arranger.ending(key: song.key, transpose: transpose)
                     + (dynamics == .soft ? [] : Arranger.drumEnding()) // 마지막 화음에 크래시
@@ -390,6 +404,7 @@ public final class Player {
         let due = pending.prefix { $0.sample < horizon }
         for e in due { send(e.unit, at: e.sample, e.bytes) }
         pending.removeFirst(due.count)
+        sentUntil = max(sentUntil, horizon)
 
         if let i = barStarts.lastIndex(where: { $0.sample <= t }) {
             let label = barStarts[i].bar
@@ -400,6 +415,18 @@ public final class Player {
             barStarts.removeFirst(i)
         }
         if let endSample, t >= endSample { stop() }
+    }
+
+    /// 시작 지점으로 넘어가며 앞 마디를 at에서 끊음: 그 뒤에 누를 음은 버리고, 뗄 음은 at 조금 전에 뗌
+    /// (새 마디의 같은 음을 흔든 시작(±6ms)보다 먼저 떼려고 20ms 앞, 이미 보낸 시각보다는 뒤)
+    private func cutTail(at: Double) {
+        let off = max(sentUntil, at - 0.02 * sampleRate)
+        pending = pending.compactMap { e in
+            guard e.sample >= off else { return e }
+            return e.bytes[0] & 0xF0 == 0x90 ? nil : (off, e.unit, e.bytes) // 끊는 곳(흔든 ±6ms 포함)부터 누를 음은 버림
+        }
+        pending.sort { $0.sample < $1.sample }
+        nextBarSample = at
     }
 
     /// 드럼 한 마디. 구간이 바뀌어 들어온 마디 첫 박에 크래시, 구간 끝·이동 직전·엔딩 직전 마디 마지막 박에 필인

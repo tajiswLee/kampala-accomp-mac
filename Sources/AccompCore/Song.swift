@@ -49,6 +49,22 @@ public struct Song: Codable, Sendable {
         return min(Int((afterRest ?? 0).rounded(.down)), beats - 1)
     }
 
+    /// 시작 지점에서 건너뛸 박 수: 그 마디의 from 박(0부터)에서 멜로디가 쉬고 있으면 다음 음이 나올 때까지의 길이.
+    /// 그 자리에 음이 울리고 있거나, 뒤에 음이 없거나, 멜로디가 없으면 0 (예: "r:8 D4:8 …"의 1박 → 0.5)
+    public func leadingRest(bar number: Int, from: Double) -> Double {
+        let notes = melodyNotes(number)
+        if notes.contains(where: { $0.start <= from + 1e-9 && from < $0.end - 1e-9 }) { return 0 }
+        guard let next = notes.first(where: { $0.start >= from - 1e-9 }) else { return 0 }
+        return next.start - from
+    }
+
+    /// 시작 지점으로 넘어가기 전 마디에서 잘라 낼 박 수: 마지막 음이 끝난 뒤 마디 끝까지의 쉼표 (예: "G4:2. r:4" → 1).
+    /// 음이 없는 마디·멜로디 없는 곡은 0
+    public func trailingRest(bar number: Int) -> Double {
+        guard let last = melodyNotes(number).last else { return 0 }
+        return max(0, Double(bar(number).beats) - last.end)
+    }
+
     public static func load(from url: URL) throws -> Song { try decode(Data(contentsOf: url)) }
 
     /// 곡 파일 읽기. 두 형식을 받는다.

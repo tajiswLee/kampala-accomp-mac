@@ -3,14 +3,14 @@
 public struct Conductor: Sendable {
     public enum Step: Equatable, Sendable {
         case bar(Int)                 // 마디 번호
-        case partial(Int, from: Int)  // 마디를 그 박(0부터)부터만 (시작 지점 "주가" 등)
+        case partial(Int, from: Int)  // 시작 지점: 마디를 그 박(0부터)부터만 ("주가" 등). 1박(0)이어도 이것(재생기가 앞 쉼표를 건너뜀)
         case ending                   // 으뜸화음으로 마무리
     }
 
     public struct Jump: Equatable, Sendable {
         public var index: Int          // 연주 순서(order) 안의 위치
         public var atPhraseEnd: Bool   // false: 현재 마디 끝에서, true: 현재 프레이즈 끝에서
-        public var fromBeat = 0        // 0이 아니면 그 마디를 이 박부터 (시작 지점)
+        public var fromBeat: Int? = nil // 시작 지점이면 그 마디를 이 박(0부터)부터
     }
 
     public let song: Song
@@ -37,7 +37,7 @@ public struct Conductor: Sendable {
             intro = []
             pending = nil
             index = p.index
-            return p.fromBeat > 0 ? .partial(order[index], from: p.fromBeat) : .bar(order[index])
+            return p.fromBeat.map { .partial(order[index], from: $0) } ?? .bar(order[index])
         }
         if !intro.isEmpty { return .bar(intro.removeFirst()) }
         if loop, index >= 0, isSectionEnd(order[index]) {
@@ -51,7 +51,7 @@ public struct Conductor: Sendable {
 
     /// 마디로 이동 예약. 같은 마디가 순서에 여러 번 있으면 지금보다 뒤에 나오는 가장 가까운 것, 없으면 마지막 것.
     /// 이미 같은 곳으로 예약돼 있으면 취소한다.
-    public mutating func request(bar: Int, atPhraseEnd: Bool, fromBeat: Int = 0) {
+    public mutating func request(bar: Int, atPhraseEnd: Bool, fromBeat: Int? = nil) {
         let hits = order.indices.filter { order[$0] == bar }
         guard let target = hits.first(where: { $0 > index }) ?? hits.last else { return }
         if pending?.index == target && pending?.fromBeat == fromBeat { pending = nil; return }
@@ -64,6 +64,9 @@ public struct Conductor: Sendable {
         guard let p = pending, index >= 0 else { return false }
         return !p.atPhraseEnd || isPhraseEnd(order[index])
     }
+
+    /// 지금 마디가 끝나면 시작 지점으로 넘어가는지 (재생기가 지금 마디 끝 쉼표를 잘라 냄)
+    public var willJumpToCueAfterCurrent: Bool { !endingRequested && pending?.fromBeat != nil && willJumpAfterCurrent }
 
     public mutating func cancel() { pending = nil }
     public mutating func requestEnding() { endingRequested = true; pending = nil }

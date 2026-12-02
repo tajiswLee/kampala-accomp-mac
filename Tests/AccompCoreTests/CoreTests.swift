@@ -220,6 +220,30 @@ private func play(_ c: inout Conductor, _ n: Int) -> [Int] {
     #expect(c.next() == nil)
 }
 
+@Test func cueSkipsRests() throws {
+    // 그가 오신 이유: 37마디 "G4:2. r:4"에서 17마디(1박) "r:8 D4:8 G4:8 B4:8"로 → 37마디 끝 1박, 17마디 앞 반 박을 건너뜀
+    var song = Song(format: 1, title: "t", key: "G", tempo: 72, transpose: 0, sections: [.init(name: "후렴", start: 1)],
+                    bars: ["D .", "G . . ."], order: [[1, 2]],
+                    melody: ["r:8 D4:8 G4:8 B4:8", "G4:2. r:4"])
+    song.cues = [Song.Cue(bar: 1, beat: 1, name: "후렴")]
+    #expect(song.leadingRest(bar: 1, from: 0) == 0.5)
+    #expect(song.leadingRest(bar: 1, from: 1) == 0)        // 그 박에 음이 있으면 0
+    #expect(song.leadingRest(bar: 2, from: 1) == 0)        // 앞에서 울리던 음이 이어지면 0
+    #expect(song.leadingRest(bar: 2, from: 3) == 0)        // 뒤에 음이 없으면 0
+    #expect(song.trailingRest(bar: 2) == 1)
+    #expect(song.trailingRest(bar: 1) == 0)
+    // 1박 시작 지점도 시작 지점(partial)으로 → 재생기가 앞 쉼표를 건너뜀. 보통 이동은 그대로 마디
+    var c = Conductor(song: song)
+    c.request(bar: 2, atPhraseEnd: false)
+    #expect(c.next() == .bar(2))
+    #expect(!c.willJumpToCueAfterCurrent)
+    c.request(bar: 1, atPhraseEnd: false, fromBeat: song.startBeat(of: song.cues![0]))
+    #expect(c.willJumpToCueAfterCurrent)                   // 재생기가 2마디 끝 쉼표를 잘라 냄
+    #expect(c.next() == .partial(1, from: 0))
+    c.request(bar: 2, atPhraseEnd: false)
+    #expect(!c.willJumpToCueAfterCurrent)
+}
+
 @Test func drumPattern() {
     // 소프트는 드럼 없음
     #expect(Arranger.drums(beats: 4, dynamics: .soft, fill: true, crash: true).isEmpty)
