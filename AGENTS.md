@@ -34,7 +34,7 @@
 
 - SwiftPM 패키지. `AccompCore`(곡 모델·코드 해석·반주 패턴·재생기) + `AccompMac`(맥 SwiftUI 실행 파일) + 테스트
 - 빌드: `swift build` / 실행: `.build/debug/AccompMac "<곡.json>" [--play]` (경로를 주면 바로 열림, `--play`면 바로 재생)
-- 맥용 앱(이름 kampala-반주앱, 11/28 변경): `scripts/make_app.sh` → `dist/kampala-반주앱.app`. `assets/AppIcon.png`가 있으면 icns로 바꿔 아이콘으로 넣음. 아이콘은 A안 "악보+재생"(남색→보라, 사용자 선택 11/28). 그림을 만든 스크립트는 Drive `.work/handoff/tools/icon/make_icons.swift`(릴리스 빌드 + 음원 묶음 Accomp_AccompCore.bundle을 Contents/Resources에, 임시 서명). 이 맥에는 /Applications에 복사해 설치함(2026-11-28). 코드를 고친 뒤 앱에 반영하려면 스크립트를 다시 돌리고 다시 복사. 추가 음원은 앱에 넣지 않음(SoundBanks 폴더에서 읽음)
+- 맥용 앱(이름 kampala-반주앱, 11/28 변경): `scripts/make_app.sh` → `dist/kampala-반주앱.app`. `assets/AppIcon.png`가 있으면 icns로 바꿔 아이콘으로 넣음. 아이콘은 A안 "악보+재생"(남색→보라, 사용자 선택 11/28). 그림을 만든 스크립트는 Drive `.work/handoff/tools/icon/make_icons.swift`(릴리스 빌드 + 음원 묶음 Accomp_AccompCore.bundle을 Contents/Resources에, 임시 서명). 이 맥에는 /Applications에 복사해 설치함(2026-11-28). 코드를 고친 뒤 앱에 반영하려면 스크립트를 다시 돌리고 다시 복사. 스크립트는 끝에 Drive 프로젝트 폴더의 `Mac-app/`에도 앱을 복사함(12/12 사용자 요청, `MAC_APP_DIR`로 바꾸거나 빈 값으로 끔). 추가 음원은 앱에 넣지 않음(SoundBanks 폴더에서 읽음)
 - 출력 크기 확인: 믹서 출력에 탭을 걸어 0.5초 단위 최대값으로 잰다. 탭 블록은 MainActor 밖(별도 파일의 전역 함수)에서 만들어야 함. MainActor 안에서 만든 클로저는 오디오 스레드에서 호출되면 Swift 6 격리 검사로 중단됨
 - 멜로디: 마디 안 붙임줄은 곡 모델에서 합치고, 마디를 넘는 붙임줄은 `Arranger.heldMelody`로 다시 누르지 않고 이어 울림. 이동해서 다른 음이 오면 마디 시작에서 뗌
 - 음 예약: 마디를 꺼내 음을 `pending`에 쌓고, 150ms 안에 울릴 음만 음원 모듈에 보냄 → 정지하면 남은 음은 버리기만 하면 됨

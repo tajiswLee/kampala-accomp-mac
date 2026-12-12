@@ -47,3 +47,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --deep --sign - "$APP"
 echo "만듦: $APP ($(du -sh "$APP" | cut -f1))"
+# 최종 실행 파일을 Drive 프로젝트 폴더의 Mac-app/에도 복사(12/12 사용자 요청: 빌드할 때마다)
+# 다른 곳에 두려면 MAC_APP_DIR=<폴더> scripts/make_app.sh, 끄려면 MAC_APP_DIR=""
+DRIVE_PROJECT="$HOME/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주"
+OUT="${MAC_APP_DIR-$DRIVE_PROJECT/Mac-app}"
+if [ -n "$OUT" ] && [ -d "$(dirname "$OUT")" ]; then
+  mkdir -p "$OUT"
+  rm -rf "$OUT/$NAME.app"
+  ditto "$APP" "$OUT/$NAME.app"
+  codesign --verify --deep "$OUT/$NAME.app"
+  echo "복사: $OUT/$NAME.app"
+else
+  echo "Mac-app 복사 건너뜀(폴더 없음: ${OUT:-지정 안 함})"
+fi
