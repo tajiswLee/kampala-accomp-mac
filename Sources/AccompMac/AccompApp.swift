@@ -158,10 +158,16 @@ struct ContentView: View {
             }
             .toggleStyle(.button)
             HStack {
+                // 템포는 바꿔도 곡 파일에 바로 쓰지 않고 "템포 저장"을 눌러야 씀(12/12 사용자 요청)
                 Text("템포")
-                Slider(value: $player.tempo, in: 40...160, step: 1) { editing in if !editing { save() } }
+                Button("−") { nudgeTempo(-1) }.disabled(player.tempo <= Self.tempoRange.lowerBound)
+                Slider(value: $player.tempo, in: Self.tempoRange, step: 1)
                     .frame(width: 220)
+                Button("+") { nudgeTempo(1) }.disabled(player.tempo >= Self.tempoRange.upperBound)
                 Text("\(Int(player.tempo))").monospacedDigit().frame(width: 36)
+                Button("템포 저장") { saveTempo() }
+                    .help("지금 템포를 곡 파일(json)의 tempo에 씁니다")
+                    .disabled(song.map { Int($0.tempo.rounded()) == Int(player.tempo.rounded()) } ?? true)
                 Text("조옮김").padding(.leading, 12)
                 Group {
                     Button("−") { player.transpose -= 1; save() }
@@ -310,10 +316,30 @@ struct ContentView: View {
         } catch { self.error = "곡 파일을 읽지 못했습니다: \(error.localizedDescription)" }
     }
 
+    static let tempoRange: ClosedRange<Double> = 40...160
+
+    private func nudgeTempo(_ d: Double) {
+        player.tempo = min(Self.tempoRange.upperBound, max(Self.tempoRange.lowerBound, player.tempo.rounded() + d))
+    }
+
+    /// 조옮김·인트로를 곡 파일에 씀. 템포는 파일에 저장된 값을 그대로 둠("템포 저장"으로만 바뀜).
     private func save() {
-        guard let songURL else { return }
-        try? Song.saveSettings(tempo: player.tempo, transpose: player.transpose, melodyOn: player.melodyOn,
+        guard let songURL, let song else { return }
+        try? Song.saveSettings(tempo: song.tempo, transpose: player.transpose, melodyOn: player.melodyOn,
                                introOn: player.introOn, to: songURL)
+    }
+
+    private func saveTempo() {
+        guard let songURL, song != nil else { return }
+        let tempo = player.tempo.rounded()
+        do {
+            try Song.saveSettings(tempo: tempo, transpose: player.transpose, melodyOn: player.melodyOn,
+                                  introOn: player.introOn, to: songURL)
+            song?.tempo = tempo
+            notice = "템포 \(Int(tempo)) 저장함"
+        } catch {
+            self.error = "템포를 저장하지 못했습니다: \(error.localizedDescription)"
+        }
     }
 
     private func keyName(_ key: String, _ shift: Int) -> String {
