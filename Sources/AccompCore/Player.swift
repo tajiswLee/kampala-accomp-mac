@@ -33,6 +33,9 @@ public final class Player {
 
     private let engine = AVAudioEngine()
     private let piano = AVAudioUnitSampler()
+    #if os(macOS)
+    private let sfz = SfzPiano()               // sfz 음원을 고르면 piano 대신 소리 냄
+    #endif
     private let bass = AVAudioUnitSampler()
     private let pad = AVAudioUnitSampler()
     private let lead = AVAudioUnitSampler()    // 가이드 멜로디
@@ -63,6 +66,9 @@ public final class Player {
 
     public init() {
         for node in [piano, bass, pad, lead, drums, click, band, reverb, limiter] { engine.attach(node) }
+        #if os(macOS)
+        engine.attach(sfz.node)
+        #endif
         reverb.loadFactoryPreset(.mediumHall)
         reverb.wetDryMix = 28
         connectAndStart()
@@ -83,6 +89,10 @@ public final class Player {
         let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         let format = AVAudioFormat(standardFormatWithSampleRate: rate > 0 ? rate : 48000, channels: 2)
         for s in [piano, bass, pad, lead, drums] { engine.connect(s, to: band, format: format) }
+        #if os(macOS)
+        sfz.rate = format?.sampleRate ?? 48000
+        engine.connect(sfz.node, to: band, format: format)
+        #endif
         engine.connect(band, to: reverb, format: format)
         engine.connect(reverb, to: limiter, format: format)
         engine.connect(limiter, to: engine.mainMixerNode, format: format)
@@ -113,11 +123,13 @@ public final class Player {
         /// "없음": 그 악기를 연주하지 않음
         public var off = false
         static let none = SoundChoice(name: "없음", file: nil, program: 0, gain: 0, off: true)
+        var isSfz: Bool { file?.hasSuffix(".sfz") ?? false }
         var url: URL? { file.map { Player.soundBankFolder.appendingPathComponent($0) } }
         public var available: Bool { url.map { FileManager.default.fileExists(atPath: $0.path) } ?? true }
     }
 
     // 측정(C4·E4·G4 세기 80/70, 2026-11-28): 맥 내장 대비 업라이트 +7.7, 밝은 +5.9, MuseScore +6.5, YDP +5.2, TOH 그랜드 +9.1, TOH 나일론 +15.9, TOH 스틸 +13.5, 스패니시 +4.0, FSBS 클린 +5.1, 재즈 +6.1 dB
+    // Accurate-Salamander V6.3(CC-BY, sfz 765MB)는 sfizz로 재생. 「주님의 선하심」 재생 측정으로 YDP에 맞춤(풀 0.287 대 0.283, 보통 0.152 대 0.141)
     // Salamander(1.2GB)·FSBS 원본(446MB)은 AUSampler가 일부 음역을 못 읽어 무음(음역 검사 183개 중 62개) → 제외. TOH(440MB)는 전 음역 정상
     public static let pianos: [SoundChoice] = [
         .init(name: "맥 내장", file: nil, program: 0, gain: 6),
@@ -125,6 +137,7 @@ public final class Player {
         .init(name: "업라이트 KW 밝은 소리", file: "UprightPianoKW-Bright.sf2", program: 0, gain: 6 - 5.9),
         .init(name: "MuseScore 그랜드", file: "MuseScore_General.sf2", program: 0, gain: 6 - 6.5),
         .init(name: "YDP 그랜드", file: "YDP-Grand.sf2", program: 0, gain: 6 - 5.2),
+        .init(name: "Salamander 그랜드 (sfz)", file: "AccurateSalamander-V6.3/sfz_live/Accurate-SalamanderGrandPiano_flat.Recommended.sfz", program: 0, gain: 11.5),
         .init(name: "TOH 콘서트 그랜드", file: "TimbresOfHeaven.sf2", program: 0, gain: 6 - 9.1),
         .init(name: "TOH 나일론 기타", file: "TimbresOfHeaven.sf2", program: 24, gain: 6 - 15.9),
         .init(name: "TOH 스틸 기타", file: "TimbresOfHeaven.sf2", program: 25, gain: 6 - 13.5),
@@ -201,7 +214,14 @@ public final class Player {
     public var bassSound = Player.basses[0] { didSet { if bassSound != oldValue { loadBass() } } }
     public var drumSound = Player.drumKits[0] { didSet { if drumSound != oldValue { loadDrums() } } }
 
-    private func loadPiano() { load(piano, pianoSound, fallback: Self.pianos[0], bank: Self.macPiano ?? Self.soundBank) }
+    private func loadPiano() {
+        #if os(macOS)
+        let isSfz = pianoSound.isSfz && pianoSound.available
+        silence(piano)
+        if sfz.load(isSfz ? pianoSound.url : nil, gain: pianoSound.gain) { return }
+        #endif
+        load(piano, pianoSound.isSfz ? Self.pianos[0] : pianoSound, fallback: Self.pianos[0], bank: Self.macPiano ?? Self.soundBank)
+    }
     private func loadLead() { load(lead, leadSound, fallback: Self.leads[0], bank: Self.macPiano ?? Self.soundBank) }
     private func loadBass() { load(bass, bassSound, fallback: Self.basses[0], bank: Self.soundBank) }
     private func loadPad() { load(pad, padSound, fallback: Self.pads[0], bank: Self.soundBank) }
@@ -321,7 +341,12 @@ public final class Player {
         cueBar = nil
     }
 
-    private func silence(_ unit: AVAudioUnitSampler) { unit.sendController(123, withValue: 0, onChannel: 0) } // 울리는 음 끄기
+    private func silence(_ unit: AVAudioUnitSampler) {
+        #if os(macOS)
+        if unit === piano { sfz.silence() }
+        #endif
+        unit.sendController(123, withValue: 0, onChannel: 0) // 울리는 음 끄기
+    }
 
     private var sampleRate: Double { engine.outputNode.outputFormat(forBus: 0).sampleRate }
     private var now: Double { piano.lastRenderTime.map { Double($0.sampleTime) } ?? 0 }
@@ -439,6 +464,9 @@ public final class Player {
     }
 
     private func send(_ unit: AVAudioUnitSampler, at sample: Double, _ bytes: [UInt8]) {
+        #if os(macOS)
+        if unit === piano, sfz.isLoaded { sfz.send(at: sample, bytes); return }
+        #endif
         guard let block = unit.auAudioUnit.scheduleMIDIEventBlock else { return }
         bytes.withUnsafeBufferPointer { block(AUEventSampleTime(sample), 0, bytes.count, $0.baseAddress!) }
     }

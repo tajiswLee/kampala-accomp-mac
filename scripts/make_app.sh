@@ -14,6 +14,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/AccompMac" "$APP/Contents/MacOS/AccompMac"
 cp -R "$BIN/Accomp_AccompCore.bundle" "$APP/Contents/Resources/"
+cp Vendor/sfizz-LICENSES.txt "$APP/Contents/Resources/" # sfz 재생 엔진 sfizz의 라이선스 고지(BSD-2 등)
 # 아이콘: assets/AppIcon.png(1024px)가 있으면 icns로 바꿔 넣음
 ICON_KEY=""
 if [ -f assets/AppIcon.png ]; then

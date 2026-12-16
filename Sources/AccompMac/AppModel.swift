@@ -20,7 +20,7 @@ final class AppModel {
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     var songFolder: URL? { didSet { defaults.set(songFolder?.path ?? "", forKey: "songFolder"); reloadSongList() } }
-    // 기본값: YDP 그랜드 + 느린 스트링(MuseScore), 사용자 선택(11/28). 파일이 없으면 맥 내장·GeneralUser 웜 패드로 대신함
+    // 기본값: Salamander 그랜드(sfz, 사용자 선택 12/16) + 느린 스트링(MuseScore, 11/28). 파일이 없으면 맥 내장·GeneralUser 웜 패드로 대신함
     var leadSound: String { didSet { defaults.set(leadSound, forKey: "leadSound2") } }
     var pianoSound: String { didSet { defaults.set(pianoSound, forKey: "pianoSound3") } }
     var bassSound: String { didSet { defaults.set(bassSound, forKey: "bassSound") } }
@@ -321,7 +321,7 @@ struct AppSettings: Codable {
 
     /// 초기값(사용자 지정 11/28): 가이드 멜로디 피아노(YDP), 반주법 풀, 가이드 멜로디·카운트인 켬. 나머지는 이전 기본값
     static let factory = AppSettings(
-        lead: "피아노 (YDP 그랜드)", piano: "YDP 그랜드", bass: "핑거 베이스 (GeneralUser)",
+        lead: "피아노 (YDP 그랜드)", piano: "Salamander 그랜드 (sfz)", bass: "핑거 베이스 (GeneralUser)",
         pad: "느린 스트링 (MuseScore)", drums: "스탠다드 (GeneralUser)",
         dynamics: Dynamics.full.rawValue, melodyOn: true, melodyVolume: 1, countIn: true, atPhraseEnd: false, scoreOpacity: 0.6,
         boxStyle: BoxStyle.thin.rawValue)

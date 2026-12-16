@@ -1,0 +1,5 @@
+module CSfizz {
+  header "sfizz.h"
+  link "c++"
+  export *
+}

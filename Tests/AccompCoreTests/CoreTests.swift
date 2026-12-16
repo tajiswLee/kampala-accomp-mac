@@ -291,3 +291,36 @@ private func play(_ c: inout Conductor, _ n: Int) -> [Int] {
     // 번호가 어긋나면 읽지 않음(사람이 고치다 빠뜨린 마디를 알리려고)
     #expect(throws: Song.FileError.self) { try song(#""measures": [{"n": 1, "bar": "A . . ."}, {"n": 3, "bar": "D ."}]"#) }
 }
+
+#if os(macOS)
+import SfzEngine
+
+private let accurateSalamander = Player.defaultSoundBankFolder
+    .appendingPathComponent("AccurateSalamander-V6.3/sfz_live/Accurate-SalamanderGrandPiano_flat.Recommended.sfz")
+
+/// 넣은 사건을 정한 샘플에서 치고, 정지하면 멈추는지(음원이 있는 맥에서만)
+@Test(.enabled(if: FileManager.default.fileExists(atPath: accurateSalamander.path)))
+func sfzPianoPlaysOnTime() {
+    let e = sfz_create()!
+    defer { sfz_destroy(e) }
+    var left = [Float](repeating: 0, count: 480), right = left
+    func peak(from: Double, blocks: Int) -> [Float] { // 10ms마다 최대값
+        (0..<blocks).map { i in
+            _ = sfz_render(e, from + Double(i) * 480, 480, &left, &right)
+            return zip(left, right).reduce(0) { max($0, abs($1.0), abs($1.1)) }
+        }
+    }
+    #expect(!sfz_load(e, "/없는/파일.sfz", 48000))
+    #expect(!sfz_render(e, 0, 480, &left, &right)) // 음원이 없으면 무음
+    #expect(sfz_load(e, accurateSalamander.path, 48000))
+    sfz_push(e, 48000 * 1.2, 0x90, 60, 80)
+    let p = peak(from: 48000, blocks: 60) // 1.0초부터 0.6초
+    #expect(p[..<20].allSatisfy { $0 == 0 } && p[20...23].max()! > 0.01)
+    // 정지: 예약은 버리고 울리던 음은 잦아듦. 정지 뒤에 넣은 음은 남음
+    sfz_push(e, 48000 * 2, 0x90, 72, 100)
+    sfz_silence(e)
+    sfz_push(e, 48000 * 5, 0x90, 64, 80)
+    let q = peak(from: 48000 * 1.6, blocks: 360)
+    #expect(q[200..<339].allSatisfy { $0 < 0.001 } && q[340...345].max()! > 0.01)
+}
+#endif
