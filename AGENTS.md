@@ -2,9 +2,9 @@
 
 맥·아이패드용 SwiftUI 앱. 코드 기반 피아노·베이스 반주를 재생하고, 리더가 누른 위치로 마디/프레이즈 끝에서 자연스럽게 넘어간다.
 
-- 계획안(확정 사항 Q1~Q29, 단계 M1~M5): `/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/계획안.md`
+- 계획안(확정 사항 Q1~Q29, 단계 M1~M5): Google Drive 프로젝트 폴더(`내 드라이브/@AI_Works/@261127_악보반주`, 아래 "Drive 프로젝트")의 `계획안.md`
 - 곡 폴더: 같은 Google Drive 폴더의 `songs/`
-- 곡 파일 형식과 변환 방법: 변환 스킬 `score-to-song/SKILL.md` (형식의 기준 문서). 12/2부터 이 저장소가 아니라 Google Drive 프로젝트 폴더 `/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/score-to-song/`에 있음(다른 PC에서도 Drive로 씀, 12/1까지의 기록은 이 저장소 git `eab4e34`까지). 곡 형식을 바꾸면 그 문서와 검사기도 함께 고친다. 스킬이 설치되지 않은 도구에서는 이 파일을 직접 읽고 따른다
+- 곡 파일 형식과 변환 방법: 변환 스킬 `score-to-song/SKILL.md` (형식의 기준 문서). 12/2부터 이 저장소가 아니라 Drive 프로젝트의 `score-to-song/`에 있음(다른 PC에서도 Drive로 씀, 12/1까지의 기록은 이 저장소 git `eab4e34`까지). 곡 형식을 바꾸면 그 문서와 검사기도 함께 고친다. 스킬이 설치되지 않은 도구에서는 이 파일을 직접 읽고 따른다
 - 작업 인수인계: 문서·곡 폴더(Google Drive)의 `handoff.md`·`AGENTS.md`. 이 파일(AGENTS.md)은 코드 쪽 구조·주의점. CLAUDE.md는 `@AGENTS.md`로 이 파일을 가져온다(Claude·Codex 공용)
 - 곡 파일 검사: `python3 -I <Drive 프로젝트>/score-to-song/check_song.py <곡.json>` / `--selftest`
 

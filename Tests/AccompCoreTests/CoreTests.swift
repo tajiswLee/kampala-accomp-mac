@@ -53,9 +53,21 @@ import Testing
     }
 }
 
+/// 곡 폴더: 환경 변수 ACCOMP_SONGS_DIR, 없으면 홈의 「내 드라이브…」 폴더 아래 @AI_Works/@261127_악보반주/songs
+func songFolder() -> URL? {
+    if let p = ProcessInfo.processInfo.environment["ACCOMP_SONGS_DIR"] { return URL(fileURLWithPath: p) }
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? []
+    for n in names where n.precomposedStringWithCanonicalMapping.hasPrefix("내 드라이브") {
+        let d = home.appendingPathComponent(n).appendingPathComponent("@AI_Works/@261127_악보반주/songs")
+        if FileManager.default.fileExists(atPath: d.path) { return d }
+    }
+    return nil
+}
+
 /// 곡 폴더(Google Drive)의 곡 파일이 모두 열리고 기본 규칙을 지키는지. 곡 내용은 사용자가 바꾸므로 곡별 값은 보지 않음
 @Test func songFolderLoads() throws {
-    let dir = URL(fileURLWithPath: "/Users/swlee/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주/songs")
+    guard let dir = songFolder() else { return }
     guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
     for url in files where url.pathExtension == "json" {
         let name = url.lastPathComponent

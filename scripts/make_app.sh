@@ -50,7 +50,9 @@ codesign --force --deep --sign - "$APP"
 echo "만듦: $APP ($(du -sh "$APP" | cut -f1))"
 # 최종 실행 파일을 Drive 프로젝트 폴더의 Mac-app/에도 복사(12/12 사용자 요청: 빌드할 때마다)
 # 다른 곳에 두려면 MAC_APP_DIR=<폴더> scripts/make_app.sh, 끄려면 MAC_APP_DIR=""
-DRIVE_PROJECT="$HOME/내 드라이브(ACCOUNT)/@AI_Works/@261127_악보반주"
+# Drive 프로젝트 폴더: DRIVE_PROJECT=<폴더>로 정할 수 있고, 없으면 홈의 「내 드라이브…」 아래에서 찾음
+DRIVE_PROJECT="${DRIVE_PROJECT:-$(ls -d "$HOME"/내\ 드라이브*/@AI_Works/@261127_악보반주 2>/dev/null | head -1)}"
+[ -n "$DRIVE_PROJECT" ] || DRIVE_PROJECT="/없음"
 OUT="${MAC_APP_DIR-$DRIVE_PROJECT/Mac-app}"
 if [ -n "$OUT" ] && [ -d "$(dirname "$OUT")" ]; then
   mkdir -p "$OUT"
