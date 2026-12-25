@@ -35,7 +35,7 @@ struct BarGrid: View {
         return Button { player.tap(bar: bar) } label: {
             HStack {
                 Text("\(bar)").font(.caption).foregroundStyle(.secondary).frame(width: 22, alignment: .leading)
-                Text(chords).font(.body.weight(.medium)).lineLimit(1)
+                Text(chords + (song.fermatas?.contains { $0.bar == bar } == true ? "  𝄐" : "")).font(.body.weight(.medium)).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8).padding(.vertical, 10)
@@ -78,7 +78,82 @@ struct CornerBrackets: Shape {
     }
 }
 
-/// 원본 악보 위의 마디를 눌러 이동. 창 너비에 맞춰 키우고 휠로 위아래를 넘긴다.
+/// 악보 맞춤
+enum ScoreFit: String, CaseIterable, Identifiable {
+    case width, page, columns
+    var id: String { rawValue }
+    var name: String { ["너비 맞춤", "한눈에", "두 단"][Self.allCases.firstIndex(of: self)!] }
+    var help: String { ["창 너비에 맞춰 크게(휠로 넘김)", "악보 전체를 한 화면에", "악보를 위아래로 나눠 양옆에 놓음(넘기지 않고 크게)"][Self.allCases.firstIndex(of: self)!] }
+}
+
+/// 악보 배치 계산. 그림의 위아래 조각을 왼쪽부터 놓는다(두 단이면 둘, 아니면 하나)
+struct ScoreLayout: Equatable {
+    struct Column: Equatable { var top, bottom: CGFloat; var origin: CGPoint } // top·bottom은 그림 높이 대비 0~1
+    var width, height: CGFloat          // 그림 전체를 그릴 크기
+    var columns: [Column]
+    var content: CGSize                 // 스크롤 안의 크기
+
+    init(fit: ScoreFit, image: CGSize, view: CGSize, split: CGFloat?) {
+        let ratio = image.height / max(1, image.width), gap: CGFloat = 12
+        func centered(_ w: CGFloat) -> CGFloat { max(0, (view.width - w) / 2) }
+        switch fit {
+        case .width:
+            width = view.width; height = width * ratio
+            columns = [Column(top: 0, bottom: 1, origin: .zero)]
+        case .columns where split != nil:
+            let s = split!
+            width = min((view.width - gap) / 2, view.height / (max(s, 1 - s) * ratio)); height = width * ratio
+            let x = centered(width * 2 + gap)
+            columns = [Column(top: 0, bottom: s, origin: CGPoint(x: x, y: 0)), Column(top: s, bottom: 1, origin: CGPoint(x: x + width + gap, y: 0))]
+        default: // 한눈에(두 단으로 나눌 자리가 없을 때도)
+            width = min(view.width, view.height / max(ratio, 0.01)); height = width * ratio
+            columns = [Column(top: 0, bottom: 1, origin: CGPoint(x: centered(width), y: 0))]
+        }
+        content = CGSize(width: view.width, height: fit == .width ? height : view.height)
+    }
+
+    /// 두 단으로 나눌 높이: 마디 칸을 가르지 않는 줄 사이 가운데 악보 한가운데에 가장 가까운 곳에서, 가사·코드가 없는 빈 줄.
+    /// 한 줄뿐이거나 칸이 없으면 nil. 그림을 훑으므로 곡을 열 때 한 번만 부름
+    static func split(_ boxes: [[Double]], image: NSImage) -> CGFloat? {
+        let rows = boxes.map { ($0[1], $0[3]) }.sorted { $0.0 < $1.0 }
+        guard rows.count > 1 else { return nil }
+        var gaps: [(Double, Double)] = [], bottom = rows[0].1
+        for r in rows.dropFirst() {
+            if r.0 >= bottom - 0.02 { gaps.append((min(r.0, bottom), max(r.0, bottom))) } // 위아래 줄의 칸이 조금 겹치는 악보도 있음
+            bottom = max(bottom, r.1)
+        }
+        guard let g = gaps.min(by: { abs($0.0 + $0.1 - 1) < abs($1.0 + $1.1 - 1) }) else { return nil }
+        let middle = CGFloat((g.0 + g.1) / 2)
+        // 작게 그려 가로줄마다 잉크 양을 셈
+        let w = 400, h = 1200
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return middle }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let px = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return middle }
+        let lines = Array(max(0, Int(g.0 * Double(h)) - 6)...min(h - 1, Int(g.1 * Double(h)) + 6))
+        let ink = lines.map { y in (0..<w).reduce(0) { $0 + (px[y * w + $1] < 190 ? 1 : 0) } }
+        // 잉크가 가장 적은 줄들이 가장 길게 이어진 곳의 가운데
+        let least = ink.min()! + 1
+        var best = 0..<0, start = 0
+        for i in 0...ink.count where i == ink.count || ink[i] > least {
+            if i - start > best.count { best = start..<i }
+            start = i + 1
+        }
+        return CGFloat(lines[(best.lowerBound + best.upperBound) / 2]) / CGFloat(h)
+    }
+
+    /// 마디 칸이 놓일 자리
+    func rect(_ b: [Double]) -> CGRect {
+        let mid = (b[1] + b[3]) / 2
+        let c = columns.last { CGFloat(mid) >= $0.top } ?? columns[0]
+        return CGRect(x: c.origin.x + b[0] * width, y: c.origin.y + (b[1] - c.top) * height,
+                      width: (b[2] - b[0]) * width, height: (b[3] - b[1]) * height)
+    }
+}
+
+/// 원본 악보 위의 마디를 눌러 이동. 너비 맞춤이면 휠로 위아래를 넘긴다.
 struct ScoreView: View {
     let image: NSImage
     let boxes: [[Double]]
@@ -86,29 +161,40 @@ struct ScoreView: View {
     let opacity: Double
     /// 시작 지점이 있는 마디 → 이름 (곡 파일 cues)
     let cues: [Int: String]
+    /// 페르마타가 있는 마디 (곡 파일 fermatas). 칸 오른쪽 아래에 𝄐 표시(위쪽은 코드 글자와 겹침)
+    var fermatas: Set<Int> = []
     var style: BoxStyle = .thin
+    var fit: ScoreFit = .width
+    /// 두 단으로 나눌 높이(ScoreLayout.split)
+    var split: CGFloat?
     @State private var hovered: Int?
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
-            let h = w * image.size.height / max(1, image.size.width)
+            let layout = ScoreLayout(fit: fit, image: image.size, view: geo.size, split: split)
             ScrollView(.vertical) {  // 위아래 위치는 사용자가 휠로 정한 대로 둠(자동 이동 없음)
                     ZStack(alignment: .topLeading) {
-                        Image(nsImage: image).resizable().frame(width: w, height: h).opacity(opacity)
+                        ForEach(layout.columns.indices, id: \.self) { i in
+                            let c = layout.columns[i]
+                            Image(nsImage: image).resizable().frame(width: layout.width, height: layout.height)
+                                .offset(y: -c.top * layout.height)
+                                .frame(width: layout.width, height: (c.bottom - c.top) * layout.height, alignment: .top)
+                                .clipped()
+                                .opacity(opacity)
+                                .padding(.leading, c.origin.x).padding(.top, c.origin.y)
+                        }
                         ForEach(boxes.indices, id: \.self) { i in
-                            cell(bar: i + 1, rect: CGRect(x: boxes[i][0] * w, y: boxes[i][1] * h,
-                                                          width: (boxes[i][2] - boxes[i][0]) * w,
-                                                          height: (boxes[i][3] - boxes[i][1]) * h))
+                            cell(bar: i + 1, rect: layout.rect(boxes[i]))
                         }
                     }
-                    .frame(width: w, height: h)
+                    .frame(width: layout.content.width, height: layout.content.height, alignment: .topLeading)
             }
         }
     }
 
     private static let blue = Color(red: 0.22, green: 0.54, blue: 0.87)
     private static let orange = Color(red: 0.94, green: 0.62, blue: 0.15)
+    private static let purple = Color(red: 0.49, green: 0.23, blue: 0.75)
     private static let gray = Color(red: 0.53, green: 0.53, blue: 0.50)
 
     /// 마디 칸. 왼쪽 위 칸 번호(앱이 인식한 순서 = 곡 파일 마디 번호, 악보에 인쇄된 번호와 다를 수 있음),
@@ -122,6 +208,13 @@ struct ScoreView: View {
         let hold = LongPressGesture(minimumDuration: 0.7).onEnded { _ in player.hold(bar: bar) }
         return decoration(state)
             .overlay(alignment: style == .strip ? .bottomLeading : .topLeading) { labels(bar: bar, cueName: cueName, state) }
+            .overlay(alignment: .bottomTrailing) {
+                if fermatas.contains(bar) {
+                    Text("𝄐").font(.system(size: 26, weight: .bold)).foregroundStyle(Self.purple)
+                        .padding(.trailing, 6).padding(.bottom, style == .strip ? 10 : 2)
+                        .help("페르마타: 여기서 늘였다가 이어 갑니다")
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hovered = $0 ? bar : (hovered == bar ? nil : hovered) }
             .gesture(cueName != nil ? AnyGesture(hold.exclusively(before: tap).map { _ in () }) : AnyGesture(tap.map { _ in () }))

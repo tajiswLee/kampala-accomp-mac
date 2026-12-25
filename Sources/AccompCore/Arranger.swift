@@ -43,7 +43,7 @@ public struct Arranger: Sendable {
             let root = (c.root + transpose + 120) % 12
             let bassPc = (c.bass + transpose + 120) % 12
             let start = Double(seg.startBeat), end = Double(seg.startBeat + seg.beats)
-            voicing = Arranger.voice(pitchClasses: c.intervals.map { (root + $0) % 12 }, near: voicing)
+            voicing = Arranger.voice(pitchClasses: c.handIntervals.map { (root + $0) % 12 }, near: voicing)
             let lh = 45 + (root + 3) % 12             // 왼손 근음 A2~G#3
 
             // 패드: 소프트에서 조금 크게
@@ -188,6 +188,8 @@ public struct Arranger: Sendable {
                 if score < bestScore { best = notes; bestScore = score }
             }
         }
+        // 9·13화음 등은 적힌 순서대로 쌓으면 음역을 넘을 수 있음 → 음 이름 순으로 촘촘히
+        if best.isEmpty, pcs != pcs.sorted() { return voice(pitchClasses: pcs.sorted(), near: previous) }
         return best
     }
 }

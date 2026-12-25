@@ -80,11 +80,58 @@ func songFolder() -> URL? {
     }
 }
 
-@Test func saveSettingsKeepsLayout() throws {
+@Test func saveChangesOnlyThatValue() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("song-\(UUID()).json")
-    try "{\n  \"tempo\": 63,\n  \"transpose\": 0,\n  \"melodyOn\": false,\n  \"bars\": [\"A . . .\"]\n}".write(to: url, atomically: true, encoding: .utf8)
-    try Song.saveSettings(tempo: 70.4, transpose: -2, melodyOn: true, to: url)
-    #expect(try String(contentsOf: url, encoding: .utf8) == "{\n  \"tempo\": 70,\n  \"transpose\": -2,\n  \"melodyOn\": true,\n  \"bars\": [\"A . . .\"]\n}")
+    let rest = "\"title\": \"t\",\r\n  \"key\": \"A\", \"sections\": [], \"order\": [[1, 1]],\r\n  \"bars\": [\"A . . .\"]\r\n}"
+    try "{\r\n  \"format\": 1, \"tempo\": 63,\r\n  \"transpose\": 0,\r\n  \(rest)".write(to: url, atomically: true, encoding: .utf8)
+    try Song.save("tempo", "70", to: url)
+    try Song.save("transpose", "-2", to: url)
+    #expect(try String(contentsOf: url, encoding: .utf8) == "{\r\n  \"format\": 1, \"tempo\": 70,\r\n  \"transpose\": -2,\r\n  \(rest)")
+    try Song.save("introOn", "true", to: url) // 없던 항목은 새로 넣음
+    let s = try Song.load(from: url)
+    #expect(s.introOn == true && s.tempo == 70 && s.transpose == -2)
+    let before = try String(contentsOf: url, encoding: .utf8)
+    #expect(throws: (any Error).self) { try Song.save("tempo", "0", to: url) } // 열 수 없게 될 값은 쓰지 않음
+    #expect(try String(contentsOf: url, encoding: .utf8) == before)
+}
+
+@Test func chordQualities() {
+    let want: [String: [Int]] = [
+        "": [0, 4, 7], "m": [0, 3, 7], "7": [0, 4, 7, 10], "m7": [0, 3, 7, 10], "maj7": [0, 4, 7, 11], "M7": [0, 4, 7, 11], "mM7": [0, 3, 7, 11],
+        "2": [0, 4, 7, 14], "add2": [0, 4, 7, 14], "add9": [0, 4, 7, 14], "sus2": [0, 2, 7], "sus4": [0, 5, 7], "sus": [0, 5, 7], "7sus4": [0, 5, 7, 10],
+        "6": [0, 4, 7, 9], "m6": [0, 3, 7, 9], "dim": [0, 3, 6], "dim7": [0, 3, 6, 9], "aug": [0, 4, 8], "m7(b5)": [0, 3, 6, 10], "5": [0, 7],
+        "7(b9)": [0, 4, 7, 10, 13], "9": [0, 4, 7, 10, 14], "m9": [0, 3, 7, 10, 14], "maj9": [0, 4, 7, 11, 14], "7#11": [0, 4, 7, 10, 18],
+        "m11": [0, 3, 7, 10, 17], "m7(11)": [0, 3, 7, 10, 17], "9(13)": [0, 4, 7, 10, 14, 21], "min7": [0, 3, 7, 10],
+    ]
+    for (q, tones) in want {
+        #expect(Chord("C" + q)!.intervals == tones, "C\(q)")
+        // 어느 조에서도 오른손이 소리를 냄
+        for root in ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"] {
+            let c = Chord(root + q)!
+            let v = Arranger.voice(pitchClasses: c.handIntervals.map { (c.root + $0) % 12 }, near: [])
+            #expect(Set(v.map { $0 % 12 }) == Set(c.handIntervals.map { (c.root + $0) % 12 }) && v.count <= 4, "\(root)\(q) \(v)")
+        }
+    }
+    #expect(Chord("B7(b9)")!.handIntervals == [0, 4, 10, 13] && Chord("G9(13)")!.handIntervals == [4, 10, 14, 21])
+}
+
+@Test func countInFollowsMeter() {
+    func song(_ bars: [String]) -> Song { Song(format: 1, title: "t", key: "C", tempo: 60, transpose: 0, sections: [], bars: bars, order: [[1, bars.count]]) }
+    let four = "C . . .", three = "C . ."
+    #expect(song([four, four]).countInBeats(from: 1) == 4)
+    #expect(song([three, three]).countInBeats(from: 1) == 3)
+    #expect(song(["C", four, four]).countInBeats(from: 1) == 3)            // 못갖춘마디: 남은 박만
+    #expect(song(["C", four, four]).countInBeats(from: 2) == 4)
+    #expect(song([four, four, "C .", four]).countInBeats(from: 3) == 4)    // 중간의 2/4 마디는 못갖춘마디가 아님
+    #expect(song(["C", three, "C .", "C", three]).countInBeats(from: 4) == 2) // 앞 마디(2박)와 합쳐 한 마디
+}
+
+@Test func tapTempo() {
+    var t = TapTempo()
+    #expect(t.tap(at: 0) == nil && t.tap(at: 0.5) == nil)
+    #expect(abs(t.tap(at: 1.0)! - 120) < 0.01)
+    #expect(abs(t.tap(at: 1.5)! - 120) < 0.01 && abs(t.tap(at: 2.1)! - 120) < 0.01) // 한 번 늦어도 그대로
+    #expect(t.tap(at: 10) == nil)                                                   // 쉬었다 두드리면 새로 셈
 }
 
 @Test func soundBankIsBundled() throws {
@@ -302,6 +349,57 @@ private func play(_ c: inout Conductor, _ n: Int) -> [Int] {
     #expect(bare.melody == nil && bare.barBoxes == nil && bare.bars == ["A . . .", "D ."])
     // 번호가 어긋나면 읽지 않음(사람이 고치다 빠뜨린 마디를 알리려고)
     #expect(throws: Song.FileError.self) { try song(#""measures": [{"n": 1, "bar": "A . . ."}, {"n": 3, "bar": "D ."}]"#) }
+}
+
+@Test func badSongIsRejected() throws {
+    // 연주 중에 앱이 멈출 내용은 열 때 거부하고 이유를 알림
+    func open(_ change: (inout [String: Any]) -> Void) throws {
+        var o: [String: Any] = ["format": 1, "title": "t", "key": "C", "tempo": 72, "transpose": 0, "bars": ["C . . .", "F . . ."],
+                                "sections": [["name": "절", "start": 1]], "order": [[1, 2]], "introBars": [1, 2]]
+        change(&o)
+        _ = try Song.decode(JSONSerialization.data(withJSONObject: o))
+    }
+    try open { _ in }
+    for (key, value) in [("order", [[1, 3]]), ("order", [[2, 1]]), ("order", [[1]]), ("order", [[Int]]()), ("introBars", [0, 2]), ("bars", ["C . . .", ""]),
+                         ("bars", [String]()), ("tempo", 0), ("sections", [["name": "a", "start": 2], ["name": "b", "start": 1]]),
+                         ("sections", [["name": "a", "start": 9]]), ("barBoxes", [[0.1], [0.2]])] as [(String, Any)] {
+        #expect(throws: Song.FileError.self, "\(key): \(value)") { try open { $0[key] = value } }
+    }
+    #expect(Chord("") == nil && Chord("/") == nil)
+}
+
+@Test func fermataHoldsBeat() throws {
+    // 찬108 15마디: 3박 마디의 2박(Eb5)에 페르마타. 2박을 1박 더 울리고 3박은 1박 뒤로
+    let json = #"{"format":1,"title":"t","key":"Ab","tempo":72,"transpose":0,"sections":[{"name":"절","start":1}],"order":[[1,1]],"measures":[{"n":1,"bar":"Ab . Db","melody":"C5:4 Eb5:4 Db5:4"}],"fermatas":[{"bar":1,"beat":2}]}"#
+    var song = try Song.decode(Data(json.utf8))
+    #expect(song.holds(inBar: 1) == [Hold(from: 1, end: 2, extra: 1)])
+    func play(_ d: Dynamics) -> [NoteEvent] {
+        var a = Arranger()
+        let bar = song.bar(1)
+        let all = a.notes(for: bar, transpose: 0, dynamics: d) + Arranger.drums(beats: 3, dynamics: d, fill: false, crash: false)
+            + a.melody(song.melodyNotes(1), transpose: 0)
+        return song.holds(inBar: 1).reduce(all) { $1.apply(to: $0) }
+    }
+    for d in Dynamics.allCases {
+        let e = play(d)
+        #expect(e.filter { $0.part == .melody }.map(\.start) == [0, 1, 3] && e.filter { $0.part == .melody }.map(\.length) == [1, 2, 1])
+        #expect(!e.contains { $0.start > 1.001 && $0.start < 2.999 }, "\(d): 멈춘 동안 새로 치는 음 없음")
+        #expect(e.contains { $0.part == .piano && $0.start + $0.length == 3 } && e.contains { $0.part == .pad && $0.start + $0.length == 3 }, "\(d): 화음은 3박째까지 울림")
+        #expect(e.allSatisfy { $0.start + $0.length <= 4.001 && $0.length >= 0 })
+        #expect(e.contains { $0.part == .pad && $0.start == 3 }, "\(d): Db 화음은 늘인 뒤")
+    }
+    // 긴 음 중간 박에 적어도 그 음 끝에서 늘림, 음 안에서 코드가 바뀌면 바뀐 코드를 붙듦
+    song.melody = ["C5:2."]; song.fermatas = [.init(bar: 1, beat: 2, extra: 2)]
+    #expect(song.holds(inBar: 1) == [Hold(from: 2, end: 3, extra: 2)])
+    // 쉼표에 붙으면 그 쉼표 전체를 붙듦(마지막 마디 온쉼표 등)
+    song.melody = ["r:2."]; song.bars = ["C . ."]; song.fermatas = [.init(bar: 1, beat: 1)]
+    #expect(song.holds(inBar: 1) == [Hold(from: 0, end: 3, extra: 1)])
+    song.melody = ["C5:4 r:4 C5:4"]; song.fermatas = [.init(bar: 1, beat: 2)]
+    #expect(song.holds(inBar: 1) == [Hold(from: 1, end: 2, extra: 1)])
+    song.bars = ["Ab . Db"]
+    // 멜로디 없는 곡은 그 박 하나. 잘못 적은 것은 무시, 두 개면 뒤엣것부터
+    song.melody = nil; song.fermatas = [.init(bar: 1, beat: 1), .init(bar: 1, beat: 3), .init(bar: 1, beat: 9), .init(bar: 1, beat: 2, extra: 0), .init(bar: 7, beat: 1)]
+    #expect(song.holds(inBar: 1) == [Hold(from: 2, end: 3, extra: 1), Hold(from: 0, end: 1, extra: 1)])
 }
 
 #if os(macOS)

@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct AccompApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel.shared
 
     init() {
@@ -32,12 +33,12 @@ struct ContentView: View {
     private var player: Player { model.player }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: Binding(get: { model.worship ? .detailOnly : columns }, set: { if !model.worship { columns = $0 } })) {
             SongList(model: model)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 320)
         } detail: {
             detail
-                .inspector(isPresented: $showInspector) {
+                .inspector(isPresented: Binding(get: { showInspector && !model.worship }, set: { if !model.worship { showInspector = $0 } })) {
                     InspectorView(model: model)
                         .inspectorColumnWidth(min: 260, ideal: 290, max: 360)
                 }
@@ -48,6 +49,15 @@ struct ContentView: View {
         .alert("악기 음원", isPresented: Binding(get: { model.missingMessage != nil }, set: { if !$0 { model.missingMessage = nil } })) {
             Button("확인") {}
         } message: { Text(model.missingMessage ?? "") }
+        .alert("연주 중입니다", isPresented: Binding(get: { model.pendingOpen != nil }, set: { if !$0 { model.pendingOpen = nil } }),
+               presenting: model.pendingOpen) { _ in
+            Button("계속 연주", role: .cancel) {}
+            Button("정지하고 열기", role: .destructive) { model.openPending() }
+        } message: { Text("연주를 정지하고 「\(AppModel.displayName($0))」을(를) 열까요?") }
+        .sheet(isPresented: Binding(get: { model.checks != nil }, set: { if !$0 { model.checks = nil } })) {
+            CheckView(checks: model.checks ?? []) { model.checks = nil }
+        }
+        .onChange(of: player.isPlaying) { model.updateGuards() }
         .onAppear { model.start() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.reloadSongList() // 다른 곳(Drive 등)에서 곡이 바뀌었을 수 있음
@@ -56,8 +66,9 @@ struct ContentView: View {
 
     private var subtitle: String {
         guard let song = model.song else { return "곡을 고르세요" }
-        let key = model.keyName(song.key, player.transpose)
-        let shift = player.transpose == 0 ? "" : " (\(String(format: "%+d", player.transpose)))"
+        let n = player.transpose + player.liveShift
+        let key = model.keyName(song.key, n)
+        let shift = n == 0 ? "" : " (\(String(format: "%+d", n)))"
         return "\(key)조\(shift) · \(song.bars.count)마디"
     }
 
@@ -72,7 +83,8 @@ struct ContentView: View {
                         let boxes = song.barBoxes.flatMap { $0.count == song.bars.count ? $0 : nil } ?? []
                         ScoreView(image: score, boxes: boxes, player: player, opacity: model.scoreOpacity,
                                   cues: Dictionary((song.cues ?? []).map { ($0.bar, $0.name ?? "") }, uniquingKeysWith: { a, _ in a }),
-                                  style: model.boxStyle)
+                                  fermatas: Set((song.fermatas ?? []).map(\.bar)),
+                                  style: model.boxStyle, fit: model.scoreFit, split: model.scoreSplit)
                             .background(.white)
                     } else {
                         BarGrid(song: song, player: player).padding(12)
@@ -97,12 +109,16 @@ struct ContentView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .principal) {
             Button { model.togglePlay() } label: {
-                Label(player.isPlaying ? "정지" : "재생", systemImage: player.isPlaying ? "stop.fill" : "play.fill")
+                let running = player.isPlaying && !player.isPaused
+                Label(running ? "일시 정지" : "재생", systemImage: running ? "pause.fill" : "play.fill")
                     .labelStyle(.iconOnly)
                     .frame(width: 22)
             }
             .buttonStyle(.borderedProminent)
-            .help(player.isPlaying ? "정지 (스페이스)" : "재생 (스페이스)")
+            .help(!player.isPlaying ? "재생 (스페이스)" : player.isPaused ? "멈춘 곳에서 이어서 재생 (스페이스)" : "일시 정지 (스페이스)")
+            Button { player.stop() } label: { Label("정지", systemImage: "stop.fill").labelStyle(.iconOnly).frame(width: 22) }
+                .help("정지. 다음 재생은 처음부터")
+                .disabled(!player.isPlaying)
             Button("엔딩") { player.endSong() }
                 .help("이 마디를 마치고 엔딩 (E)")
                 .disabled(!player.isPlaying)
@@ -116,8 +132,15 @@ struct ContentView: View {
         ToolbarItem(placement: .primaryAction) { DynamicsControl(model: model) }
         ToolbarItem(placement: .primaryAction) { TempoControl(model: model) }
         ToolbarItem(placement: .primaryAction) {
+            Toggle(isOn: Binding(get: { model.worship }, set: { model.setWorship($0) })) { Label("예배 모드", systemImage: "rectangle.inset.filled") }
+                .toggleStyle(.button)
+                .help(model.worship ? "예배 모드 끝내기 (⌃⌘W)" : "예배 모드: 전체 화면에 악보만 크게 (⌃⌘W)")
+                .disabled(model.song == nil && !model.worship)
+        }
+        ToolbarItem(placement: .primaryAction) {
             Button { showInspector.toggle() } label: { Label("인스펙터", systemImage: "sidebar.trailing") }
                 .help(showInspector ? "오른쪽 패널 접기" : "오른쪽 패널 펼치기")
+                .disabled(model.worship)
         }
     }
 }
@@ -128,11 +151,12 @@ struct DynamicsControl: View {
 
     var body: some View {
         let d = model.player.dynamics
+        // 끝 단계의 버튼도 끄지 않고 흐리게만 함: 꺼진 ↑↓ 단축키는 곡 목록으로 넘어가 다른 곡을 고르게 됨
         HStack(spacing: 4) {
             Button { model.stepDynamics(-1) } label: { Image(systemName: "chevron.down") }
                 .keyboardShortcut(.downArrow, modifiers: [])
                 .help("반주 여리게 (↓)\n\n" + Dynamics.allExplained)
-                .disabled(d == .soft)
+                .opacity(d == .soft ? 0.35 : 1)
             VStack(spacing: 0) {
                 Text("반주").font(.caption2).foregroundStyle(.secondary)
                 Text(d.shortName).font(.callout.weight(.semibold))
@@ -142,7 +166,7 @@ struct DynamicsControl: View {
             Button { model.stepDynamics(1) } label: { Image(systemName: "chevron.up") }
                 .keyboardShortcut(.upArrow, modifiers: [])
                 .help("반주 세게 (↑)\n\n" + Dynamics.allExplained)
-                .disabled(d == .full)
+                .opacity(d == .full ? 0.35 : 1)
         }
         .disabled(model.song == nil)
     }
@@ -165,6 +189,8 @@ struct TempoControl: View {
             Button { model.nudgeTempo(1) } label: { Image(systemName: "plus") }
                 .help("템포 1 올리기")
                 .disabled(model.player.tempo >= AppModel.tempoRange.upperBound)
+            Button("탭") { model.tapForTempo() }
+                .help("박에 맞춰 세 번 이상 누르면 그 템포로 바뀜 (T)")
             Button("템포 저장") { model.saveTempo() }
                 .help("지금 템포를 곡 파일(json)의 tempo에 씁니다 (⌘S)")
                 .disabled(!model.tempoChanged)
@@ -180,11 +206,29 @@ struct SongList: View {
 
     var body: some View {
         // 실행 인자·열기 창으로 연 경로는 목록의 경로와 표기(한글 정규화 등)가 다를 수 있어 정규화해 비교
-        List(selection: Binding(get: { model.songFiles.first { AppModel.samePath($0, model.songURL) } },
-                                set: { if let u = $0 { model.open(u) } })) {
+        List(selection: Binding(get: { model.selectedRow }, set: { if let r = $0 { model.select(r) } })) {
+            Section("세트리스트") {
+                if model.setlist.isEmpty {
+                    Text("아래 곡을 오른쪽 클릭해 추가하세요").font(.caption).foregroundStyle(.secondary).selectionDisabled()
+                }
+                ForEach(model.setlist) { item in
+                    let missing = model.url(of: item) == nil
+                    Label(AppModel.displayName(URL(fileURLWithPath: item.file)), systemImage: missing ? "exclamationmark.triangle" : "music.note.list")
+                        .foregroundStyle(missing ? .orange : .primary).lineLimit(1)
+                        .tag(SongRow.set(item.id))
+                        .contextMenu {
+                            Button("세트리스트에서 빼기") { model.setlist.removeAll { $0.id == item.id } }
+                            Divider()
+                            Button("세트리스트 비우기") { model.setlist = [] }
+                        }
+                }
+                .onMove { model.setlist.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { model.setlist.remove(atOffsets: $0) }
+            }
             Section(model.songFolder?.lastPathComponent.precomposedStringWithCanonicalMapping ?? "곡 폴더") {
                 ForEach(model.songFiles, id: \.self) { url in
-                    Text(AppModel.displayName(url)).lineLimit(1).tag(url)
+                    Text(AppModel.displayName(url)).lineLimit(1).tag(SongRow.file(url))
+                        .contextMenu { Button("세트리스트에 추가") { model.addToSetlist(url) } }
                 }
             }
         }
@@ -200,6 +244,9 @@ struct SongList: View {
             HStack {
                 Button { model.chooseSongFolder() } label: { Label("곡 폴더…", systemImage: "folder") }
                 Spacer()
+                Button { model.runCheck() } label: { Image(systemName: "checklist") }
+                    .help("예배 전 점검: 곡 파일·악보 그림·음원을 미리 확인(세트리스트가 비었으면 모든 곡)")
+                    .disabled(model.songFiles.isEmpty)
                 Button { model.reloadSongList() } label: { Image(systemName: "arrow.clockwise") }
                     .help("곡 목록 새로 고침")
             }
@@ -230,6 +277,14 @@ struct SectionBar: View {
                 .help(i < 9 ? "\(section.name) 구간으로 이동 (\(i + 1))" : "\(section.name) 구간으로 이동")
             }
             Spacer(minLength: 12)
+            Menu {
+                Button("다음 구간부터 반음 올리기") { raise(1) }
+                Button("다음 구간부터 온음 올리기") { raise(2) }
+                Button("올리기 취소") { raise(model.player.pendingShift) }.disabled(model.player.pendingShift == 0)
+            } label: { Text(model.player.pendingShift == 0 ? "조 올리기" : "조 +\(model.player.pendingShift) 예약") }
+                .fixedSize()
+                .help("연주 중 다음 구간(또는 이동한 곳)부터 조를 올림. 이번 연주에만 적용 (K: 반음 → 온음 → 취소)")
+                .disabled(!model.player.isPlaying)
             Text("이동 시점").font(.caption).foregroundStyle(.secondary)
             Picker("이동 시점", selection: Bindable(model.player).switchAtPhraseEnd) {
                 Text("마디 끝").tag(false)
@@ -243,6 +298,8 @@ struct SectionBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
+
+    private func raise(_ n: Int) { model.player.raiseKey(by: n) }
 }
 
 // MARK: - 악보 아래: 지금 위치 · 예약된 이동 · 알림
@@ -256,18 +313,42 @@ struct StatusBar: View {
             if let p = model.pendingText {
                 Label(p, systemImage: "arrow.turn.down.right").foregroundStyle(.orange)
             }
+            if let k = model.keyUpText { Label(k, systemImage: "arrow.up").foregroundStyle(.purple) }
             Spacer()
             if let e = model.error {
                 Text(e).foregroundStyle(.red)
             } else if !model.notice.isEmpty {
                 Text(model.notice).foregroundStyle(.secondary)
             }
+            if !model.setlist.isEmpty {
+                songButton(-1, "chevron.left")
+                songButton(1, "chevron.right")
+            }
+            if model.score != nil {
+                Picker("악보 맞춤", selection: $model.scoreFit) {
+                    ForEach(ScoreFit.allCases) { Text($0.name).tag($0).help($0.help) }
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
+                .help(ScoreFit.allCases.map { "\($0.name): \($0.help)" }.joined(separator: "\n"))
+            }
         }
         .font(.callout)
         .lineLimit(1)
         .padding(.horizontal, 14)
-        .frame(height: 28)
+        .frame(height: 32)
         .background(.bar)
+    }
+
+    /// 세트리스트의 앞·뒤 곡
+    @ViewBuilder private func songButton(_ step: Int, _ icon: String) -> some View {
+        let item = model.neighbor(step)
+        let name = item.map { AppModel.displayName(URL(fileURLWithPath: $0.file)) }
+        Button { model.openNeighbor(step) } label: {
+            if step > 0, let name { HStack(spacing: 4) { Text("다음: \(name)").frame(maxWidth: 180); Image(systemName: icon) } } else { Image(systemName: icon) }
+        }
+        .controlSize(.small)
+        .help(name.map { (step > 0 ? "다음 곡: " : "이전 곡: ") + $0 } ?? "세트리스트의 끝입니다")
+        .disabled(item == nil)
     }
 }
 
@@ -331,8 +412,7 @@ struct InspectorView: View {
                     .disabled(player.isPlaying) // 재생 중 바꾸면 이미 예약된 마디와 섞임
                 }
                 Toggle("카운트인", isOn: $player.countIn)
-                Toggle("인트로", isOn: $player.introOn)
-                    .onChange(of: player.introOn) { model.save() }
+                Toggle("인트로", isOn: Binding(get: { player.introOn }, set: { model.setIntro($0) }))
             }
             // 찬양팀 악기 순서. "없음"이면 그 악기를 빼고 연주(건반은 반주의 중심이라 없음 없음)
             Section {
@@ -390,15 +470,22 @@ struct PlayCommands: Commands {
             Picker("마디 칸 모양", selection: Bindable(model).boxStyle) {
                 ForEach(BoxStyle.allCases) { Text($0.name).tag($0) }
             }
+            Picker("악보 맞춤", selection: Bindable(model).scoreFit) {
+                ForEach(ScoreFit.allCases) { Text($0.name).tag($0) }
+            }
+            Toggle("예배 모드", isOn: Binding(get: { model.worship }, set: { model.setWorship($0) }))
+                .keyboardShortcut("w", modifiers: [.command, .control])
             Divider()
         }
         CommandGroup(replacing: .help) {
             Button("반주 세기 설명 (소프트 · 보통 · 풀)") { openWindow(id: "dynamics-help") }
         }
         CommandMenu("연주") {
-            Button(model.player.isPlaying ? "정지" : "재생") { model.togglePlay() }
+            // 이 메뉴의 단축키는 보여 주기용이고 실제 키는 AppModel.handleKey가 먼저 받음. 바꾸면 거기도 고칠 것
+            Button(!model.player.isPlaying ? "재생" : model.player.isPaused ? "이어서 재생" : "일시 정지") { model.togglePlay() }
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(model.song == nil)
+            Button("정지") { model.player.stop() }.disabled(!model.player.isPlaying)
             Button("엔딩") { model.player.endSong() }
                 .keyboardShortcut("e", modifiers: [])
                 .disabled(!model.player.isPlaying)
@@ -413,6 +500,13 @@ struct PlayCommands: Commands {
                 .disabled(model.song?.melody == nil)
             Button("템포 올리기") { model.nudgeTempo(1) }.keyboardShortcut("]", modifiers: [])
             Button("템포 내리기") { model.nudgeTempo(-1) }.keyboardShortcut("[", modifiers: [])
+            Button("탭 템포") { model.tapForTempo() }.keyboardShortcut("t", modifiers: [])
+            Button("다음 구간부터 조 올리기 (반음 → 온음 → 취소)") { model.cycleKeyUp() }
+                .keyboardShortcut("k", modifiers: [])
+                .disabled(!model.player.isPlaying)
+            Divider()
+            Button("세트리스트 이전 곡") { model.openNeighbor(-1) }.keyboardShortcut(.leftArrow).disabled(model.neighbor(-1) == nil)
+            Button("세트리스트 다음 곡") { model.openNeighbor(1) }.keyboardShortcut(.rightArrow).disabled(model.neighbor(1) == nil)
             Divider()
             // 숫자 키 1~9 = 구간 첫 마디로 이동
             ForEach(Array((model.song?.sections ?? []).prefix(9).enumerated()), id: \.offset) { i, section in
@@ -469,6 +563,15 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .disabled(model.player.isPlaying)
+            Section {
+                Picker("오른쪽 페달 (→ · Page Down)", selection: $model.rightPedal) { ForEach(PedalAction.allCases) { Text($0.name).tag($0) } }
+                Picker("왼쪽 페달 (← · Page Up)", selection: $model.leftPedal) { ForEach(PedalAction.allCases) { Text($0.name).tag($0) } }
+            } header: {
+                Text("페달")
+            } footer: {
+                Text("책장 넘김용 블루투스 페달을 맥에 연결하면 됩니다. 같은 키를 키보드로 눌러도 동작합니다. 「다음 구간으로」는 멈춰 있을 때 누르면 재생합니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 560)

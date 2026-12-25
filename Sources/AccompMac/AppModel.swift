@@ -12,9 +12,22 @@ final class AppModel {
     var song: Song?
     var songURL: URL?
     var score: NSImage?            // 원본 악보(곡 파일의 source)
+    private(set) var scoreSplit: CGFloat? // 두 단 보기에서 나눌 높이
     var error: String?
     var notice = ""
     var missingMessage: String?
+    /// 연주 중에 고른 다른 곡. 확인을 받으면 정지하고 엶
+    var pendingOpen: URL?
+    @ObservationIgnored private var pendingSetItem: UUID?
+    /// 그날 부를 곡 순서(앱에 저장)와 거기서 연 줄
+    var setlist: [SetItem] { didSet { defaults.set(try? JSONEncoder().encode(setlist), forKey: "setlist") } }
+    var setItem: UUID?
+    /// 예배 전 점검 결과(있으면 창으로 보임)
+    var checks: [SongCheck]?
+    /// 예배 모드(전체 화면, 악보만)
+    var worship = false
+    @ObservationIgnored var activity: NSObjectProtocol?
+    @ObservationIgnored private var tapTempo = TapTempo()
     /// 사이드바 곡 목록(곡 폴더의 .json, 이름 순)
     private(set) var songFiles: [URL] = []
 
@@ -30,6 +43,11 @@ final class AppModel {
     var scoreOpacity: Double { didSet { defaults.set(scoreOpacity, forKey: "scoreOpacity2") } }
     /// 악보 마디 칸 모양(보기 메뉴·오른쪽 패널에서 고름)
     var boxStyle: BoxStyle { didSet { defaults.set(boxStyle.rawValue, forKey: "boxStyle") } }
+    /// 악보 맞춤: 너비·한눈에·두 단
+    var scoreFit: ScoreFit { didSet { defaults.set(scoreFit.rawValue, forKey: "scoreFit") } }
+    /// 페달 동작: 오른쪽(→·Page Down), 왼쪽(←·Page Up)
+    var rightPedal: PedalAction { didSet { defaults.set(rightPedal.rawValue, forKey: "rightPedal") } }
+    var leftPedal: PedalAction { didSet { defaults.set(leftPedal.rawValue, forKey: "leftPedal") } }
     /// 악기 라이브러리 폴더. 비어 있으면 기본 폴더
     var soundBankFolder: String { didSet { defaults.set(soundBankFolder, forKey: "soundBankFolder") } }
     /// "현재 설정 저장"으로 저장한 것(한 벌)
@@ -49,6 +67,10 @@ final class AppModel {
         melodyVolume = d.object(forKey: "melodyVolume") as? Double ?? 1
         scoreOpacity = d.object(forKey: "scoreOpacity2") as? Double ?? 0.6
         boxStyle = d.string(forKey: "boxStyle").flatMap(BoxStyle.init(rawValue:)) ?? BoxStyle(rawValue: f.boxStyle ?? "") ?? .thin
+        scoreFit = d.string(forKey: "scoreFit").flatMap(ScoreFit.init(rawValue:)) ?? .width
+        rightPedal = d.string(forKey: "rightPedal").flatMap(PedalAction.init(rawValue:)) ?? .nextSection
+        leftPedal = d.string(forKey: "leftPedal").flatMap(PedalAction.init(rawValue:)) ?? .repeatSection
+        setlist = d.data(forKey: "setlist").flatMap { try? JSONDecoder().decode([SetItem].self, from: $0) } ?? []
         soundBankFolder = d.string(forKey: "soundBankFolder") ?? ""
         savedSettings = d.data(forKey: "savedSettings") ?? Data()
     }
@@ -59,6 +81,13 @@ final class AppModel {
     func start() {
         guard !started else { return }
         started = true
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            MainActor.assumeIsolated { self.handleKey(e) } ? nil : e
+        }
+        // 전체 화면을 다른 방법(초록 버튼 등)으로 나가면 예배 모드도 끝냄
+        NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { self.setWorship(false) }
+        }
         player.dynamics = Dynamics(rawValue: AppSettings.factory.dynamics) ?? .full
         player.melodyOn = AppSettings.factory.melodyOn
         player.countIn = AppSettings.factory.countIn
@@ -94,16 +123,24 @@ final class AppModel {
         return a.standardizedFileURL.path.precomposedStringWithCanonicalMapping == b.standardizedFileURL.path.precomposedStringWithCanonicalMapping
     }
 
-    func open(_ url: URL) {
-        guard !Self.samePath(url, songURL) else { return }
-        if player.isPlaying { player.stop() }
+    func open(_ url: URL, setItem item: UUID? = nil) {
+        guard !Self.samePath(url, songURL) else { setItem = item; return }
+        if player.isPlaying { pendingOpen = url; pendingSetItem = item; return } // 실수로 연주가 끊기지 않게 먼저 물어봄
         do {
             let s = try Song.load(from: url)
-            song = s; songURL = url; error = nil; notice = ""
+            song = s; songURL = url; setItem = item; error = nil; notice = ""
             score = s.source.flatMap { NSImage(contentsOf: url.deletingLastPathComponent().appendingPathComponent($0)) }
+            scoreSplit = score.flatMap { ScoreLayout.split(s.barBoxes ?? [], image: $0) }
             if s.source != nil && score == nil { error = "악보 그림(\(s.source!))을 찾지 못했습니다" }
             player.load(s)
         } catch { self.error = "곡 파일을 읽지 못했습니다: \(error.localizedDescription)" }
+    }
+
+    func openPending() {
+        guard let url = pendingOpen else { return }
+        pendingOpen = nil
+        player.stop()
+        open(url, setItem: pendingSetItem)
     }
 
     func chooseSongFolder() {
@@ -133,7 +170,37 @@ final class AppModel {
 
     // MARK: 연주
 
-    func togglePlay() { player.isPlaying ? player.stop() : player.play() }
+    /// 재생 → 일시 정지 → 이어서 재생 (스페이스)
+    func togglePlay() {
+        guard song != nil else { return }
+        if player.isPaused { player.resume() } else if player.isPlaying { player.pause() } else { player.play() }
+    }
+
+    /// 단축키. 메뉴의 단축키는 메뉴가 한 번 갱신되기 전까지 꺼져 있고, 스페이스는 곡 목록·버튼이 가로채며,
+    /// 한글 입력 중에는 글자가 달라(M → ㅡ) 듣지 않으므로 키 위치(keyCode)로 직접 받음. 처리했으면 true
+    func handleKey(_ e: NSEvent) -> Bool {
+        guard song != nil, let w = e.window, w.identifier?.rawValue.hasPrefix("main") == true, w.attachedSheet == nil,
+              !(w.firstResponder is NSText), e.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) else { return false }
+        let digits: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25] // 1~9
+        let once: () -> Void // 누르고 있어도 한 번만
+        switch e.keyCode {
+        case 30: nudgeTempo(1); return true
+        case 33: nudgeTempo(-1); return true
+        case 49: once = { self.togglePlay() }
+        case 46 where song?.melody != nil: once = { self.player.melodyOn.toggle() }
+        case 14 where player.isPlaying: once = { self.player.endSong() }
+        case 37: once = { self.player.loop.toggle() }
+        case 17: tapForTempo(); return true
+        case 40 where player.isPlaying: once = { self.cycleKeyUp() }
+        case 124, 121: once = { self.perform(self.rightPedal) } // → · Page Down
+        case 123, 116: once = { self.perform(self.leftPedal) }  // ← · Page Up
+        case 53 where player.conductor?.pending != nil: once = { self.player.cancelJump() }
+        case let c where digits.contains(c): once = { self.player.tap(section: digits.firstIndex(of: c)!) }
+        default: return false
+        }
+        if !e.isARepeat { once() }
+        return true
+    }
 
     func stepDynamics(_ d: Int) {
         player.dynamics = Dynamics(rawValue: min(2, max(0, player.dynamics.rawValue + d))) ?? .normal
@@ -143,30 +210,54 @@ final class AppModel {
         player.tempo = min(Self.tempoRange.upperBound, max(Self.tempoRange.lowerBound, player.tempo.rounded() + d))
     }
 
-    func transpose(_ d: Int) { player.transpose += d; save() }
+    /// T 키·탭 버튼: 박에 맞춰 세 번 이상 두드리면 그 템포로
+    func tapForTempo() {
+        guard song != nil, let bpm = tapTempo.tap(at: NSApp.currentEvent?.timestamp ?? ProcessInfo.processInfo.systemUptime) else { return }
+        player.tempo = min(Self.tempoRange.upperBound, max(Self.tempoRange.lowerBound, bpm.rounded()))
+    }
+
+    /// K 키: 다음 구간부터 반음 → 온음 → 취소
+    func cycleKeyUp() {
+        switch player.pendingShift {
+        case 0: player.raiseKey(by: 1)
+        case 1: player.raiseKey(by: 2)
+        default: player.raiseKey(by: player.pendingShift)
+        }
+    }
+
+    func transpose(_ d: Int) {
+        player.transpose += d
+        write("조옮김", "transpose", String(player.transpose))
+    }
+
+    func setIntro(_ on: Bool) {
+        player.introOn = on
+        write("인트로", "introOn", String(on))
+    }
 
     var tempoChanged: Bool {
         song.map { Int($0.tempo.rounded()) != Int(player.tempo.rounded()) } ?? false
     }
 
-    /// 조옮김·인트로를 곡 파일에 씀. 템포는 파일에 저장된 값을 그대로 둠("템포 저장"으로만 바뀜, 12/12 사용자 요청).
-    func save() {
-        guard let songURL, let song else { return }
-        try? Song.saveSettings(tempo: song.tempo, transpose: player.transpose, melodyOn: player.melodyOn,
-                               introOn: player.introOn, to: songURL)
+    /// 바꾼 값 하나만 곡 파일에 씀(템포는 "템포 저장"으로만, 12/12 사용자 요청). 실패하면 알림
+    @discardableResult
+    private func write(_ title: String, _ key: String, _ value: String) -> Bool {
+        guard let songURL else { return false }
+        do {
+            try Song.save(key, value, to: songURL)
+            error = nil
+            return true
+        } catch {
+            self.error = "\(title)을(를) 곡 파일에 저장하지 못했습니다: \(error.localizedDescription)"
+            return false
+        }
     }
 
     func saveTempo() {
-        guard let songURL, song != nil else { return }
         let tempo = player.tempo.rounded()
-        do {
-            try Song.saveSettings(tempo: tempo, transpose: player.transpose, melodyOn: player.melodyOn,
-                                  introOn: player.introOn, to: songURL)
-            song?.tempo = tempo
-            notice = "템포 \(Int(tempo)) 저장함"
-        } catch {
-            self.error = "템포를 저장하지 못했습니다: \(error.localizedDescription)"
-        }
+        guard song != nil, write("템포", "tempo", String(Int(tempo))) else { return }
+        song?.tempo = tempo
+        notice = "템포 \(Int(tempo)) 저장함"
     }
 
     // MARK: 표시
@@ -179,10 +270,17 @@ final class AppModel {
 
     var positionText: String {
         guard let song else { return "—" }
-        if player.isCountingIn { return "카운트…" }
-        if player.isEnding { return "엔딩" }
-        guard let bar = player.currentBar else { return player.isPlaying ? "…" : "정지" }
-        return "\(song.sectionName(ofBar: bar)) · \(bar)마디"
+        let paused = player.isPaused ? "일시 정지 · " : ""
+        if player.isCountingIn { return paused + "카운트…" }
+        if player.isEnding { return paused + "엔딩" }
+        guard let bar = player.currentBar else { return player.isPlaying ? paused + "…" : "정지" }
+        return paused + "\(song.sectionName(ofBar: bar)) · \(bar)마디"
+    }
+
+    /// 예약한 조 올리기(예: "다음 구간부터 Bb조")
+    var keyUpText: String? {
+        guard let song, player.pendingShift != 0 else { return nil }
+        return "다음 구간부터 \(keyName(song.key, player.transpose + player.liveShift + player.pendingShift))조"
     }
 
     var pendingText: String? {

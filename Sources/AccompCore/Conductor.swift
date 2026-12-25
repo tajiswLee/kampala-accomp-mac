@@ -5,6 +5,10 @@ public struct Conductor: Sendable {
         case bar(Int)                 // 마디 번호
         case partial(Int, from: Int)  // 시작 지점: 마디를 그 박(0부터)부터만 ("주가" 등). 1박(0)이어도 이것(재생기가 앞 쉼표를 건너뜀)
         case ending                   // 으뜸화음으로 마무리
+        /// 마디 번호(엔딩이면 nil)
+        var bar: Int? {
+            switch self { case .bar(let n), .partial(let n, _): n; case .ending: nil }
+        }
     }
 
     public struct Jump: Equatable, Sendable {
@@ -77,6 +81,13 @@ public struct Conductor: Sendable {
         let section = song.sectionName(ofBar: order[i])
         while i + 1 < order.count, order[i + 1] == order[i] + 1, song.sectionName(ofBar: order[i + 1]) == section { i += 1 }
         return i + 1 < order.count ? song.sectionName(ofBar: order[i + 1]) : "끝"
+    }
+
+    /// 연주 순서에서 지금 마디 뒤에 처음 나오는 다른 구간의 마디(없으면 nil). 페달 "다음 구간으로"
+    public var nextSectionBar: Int? {
+        guard index >= 0 else { return order.first }
+        let now = song.sectionName(ofBar: order[index])
+        return order[(index + 1)...].first { song.sectionName(ofBar: $0) != now }
     }
 
     // MARK: 구간·프레이즈

@@ -25,6 +25,8 @@ public struct Song: Codable, Sendable {
     public var barBoxes: [[Double]]?
     /// 길게 눌러 시작할 수 있는 지점(사용자가 곡 파일에 적은 것만)
     public var cues: [Cue]?
+    /// 페르마타(늘임표)가 붙은 박. 동작은 Fermata.swift
+    public var fermatas: [Fermata]?
 
     public struct Cue: Codable, Sendable, Equatable {
         public var bar: Int          // 앱의 마디 번호
@@ -74,7 +76,7 @@ public struct Song: Codable, Sendable {
     public static func decode(_ data: Data) throws -> Song {
         guard var obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let measures = obj["measures"] as? [[String: Any]] else {
-            return try JSONDecoder().decode(Song.self, from: data)
+            return try JSONDecoder().decode(Song.self, from: data).validated()
         }
         for (i, m) in measures.enumerated() where (m["n"] as? Int) != i + 1 {
             throw FileError.measureNumber(position: i + 1, found: m["n"].map { "\($0)" } ?? "없음")
@@ -85,28 +87,64 @@ public struct Song: Codable, Sendable {
         let boxes = measures.compactMap { $0["box"] as? [Double] }
         if boxes.count == measures.count { obj["barBoxes"] = boxes }                  // 하나라도 없으면 칸 화면 대신 마디 칸 목록
         obj["measures"] = nil
-        return try JSONDecoder().decode(Song.self, from: JSONSerialization.data(withJSONObject: obj))
+        return try JSONDecoder().decode(Song.self, from: JSONSerialization.data(withJSONObject: obj)).validated()
+    }
+
+    /// 연주나 화면 표시 중에 앱이 멈출 수 있는 내용을 열 때 걸러 이유를 알림(자세한 검사는 check_song.py)
+    private func validated() throws -> Song {
+        func fail(_ why: String) -> FileError { .content(why) }
+        let n = bars.count
+        func inRange(_ r: [Int]) -> Bool { r.count == 2 && 1 <= r[0] && r[0] <= r[1] && r[1] <= n }
+        guard n > 0 else { throw fail("마디가 없습니다.") }
+        if let i = bars.firstIndex(where: { $0.split(separator: " ").isEmpty }) { throw fail("\(i + 1)마디가 비어 있습니다.") }
+        guard !order.isEmpty else { throw fail("연주 순서(order)가 비어 있습니다.") }
+        if let r = order.first(where: { !inRange($0) }) { throw fail("연주 순서(order)의 \(r)가 맞지 않습니다. 곡은 1~\(n)마디입니다.") }
+        if let r = introBars, !inRange(r) { throw fail("인트로(introBars) \(r)가 맞지 않습니다. 곡은 1~\(n)마디입니다.") }
+        let starts = sections.map(\.start)
+        guard starts.allSatisfy({ (1...n).contains($0) }), zip(starts, starts.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw fail("구간(sections) 시작 마디 \(starts)가 순서대로가 아니거나 1~\(n)마디를 벗어납니다.")
+        }
+        if let i = barBoxes?.firstIndex(where: { $0.count != 4 }) { throw fail("\(i + 1)마디 칸(box)은 숫자 4개여야 합니다.") }
+        guard (20...300).contains(tempo) else { throw fail("템포 \(tempo)가 20~300을 벗어납니다.") }
+        return self
     }
 
     public enum FileError: LocalizedError {
         case measureNumber(position: Int, found: String)
+        case content(String)
         public var errorDescription: String? {
             switch self {
+            case .content(let why): why
             case .measureNumber(let p, let found): "곡 파일 measures의 \(p)번째 마디 번호(n)가 \(p)가 아니라 \(found)입니다. n은 1부터 빠짐없이 차례대로 적어야 합니다."
             }
         }
     }
 
-    /// 사용자가 바꾼 템포·조옮김·멜로디 켜기만 파일에 다시 쓴다.
+    /// 사용자가 바꾼 값 하나(tempo·transpose·introOn)만 파일에 다시 쓴다. 다른 값은 파일에 적힌 그대로 둠(다른 곳에서 고쳤을 수 있음).
     /// shortcut: 값만 글자로 바꿔 사람이 쓴 파일 모양을 유지함, 앱이 다른 필드도 고치게 되면(M4) 전체 저장으로 교체
-    public static func saveSettings(tempo: Double, transpose: Int, melodyOn: Bool, introOn: Bool = false, to url: URL) throws {
+    public static func save(_ key: String, _ value: String, to url: URL) throws {
         var text = try String(contentsOf: url, encoding: .utf8)
-        for (key, value) in [("tempo", String(Int(tempo.rounded()))), ("transpose", String(transpose)),
-                             ("melodyOn", String(melodyOn)), ("introOn", String(introOn))] {
-            text = text.replacingOccurrences(
-                of: "\"\(key)\"\\s*:\\s*(-?[0-9.]+|true|false)", with: "\"\(key)\": \(value)", options: .regularExpression)
+        if let r = text.range(of: "\"\(key)\"\\s*:\\s*(-?[0-9.]+|true|false)", options: .regularExpression) {
+            text.replaceSubrange(r, with: "\"\(key)\": \(value)")
+        } else if let brace = text.firstIndex(of: "{") { // 없던 항목은 맨 앞에 넣음
+            text.insert(contentsOf: "\n  \"\(key)\": \(value),", at: text.index(after: brace))
         }
+        _ = try decode(Data(text.utf8)) // 잘못된 파일을 쓰지 않게 먼저 읽어 봄
         try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// 곡의 박자 = 가장 많은 마디 박 수
+    public var meter: Int {
+        let counts = Dictionary(grouping: bars.indices.map { bar($0 + 1).beats }) { $0 }.mapValues(\.count)
+        return counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 4
+    }
+
+    /// 그 마디부터 시작할 때 셀 카운트인 박 수: 박자만큼. 못갖춘마디는 남은 박만(4/4에서 1박짜리 첫 마디면 3).
+    /// 못갖춘마디 = 첫 마디, 또는 바로 앞 마디와 합쳐 한 마디가 되는 짧은 마디(중간에 2/4로 바뀐 마디는 아님)
+    public func countInBeats(from number: Int) -> Int {
+        let n = bar(number).beats, m = meter
+        if n < m, number == 1 || bar(number - 1).beats + n == m { return m - n }
+        return max(n, m)
     }
 
     /// 마디 번호(1부터)의 박 수와 코드 구간.
